@@ -340,6 +340,12 @@ export default function GelenEFaturalar() {
                           {f?.matrah > 0 && (
                             <div className="text-[10px] text-slate-500 mt-0.5">
                               Matrah: {new Intl.NumberFormat('tr-TR', { style: 'currency', currency: f.currencyCode || 'TRY' }).format(f.matrah)}
+                              {f?.kdvTutari > 0 ? ` · KDV: ${new Intl.NumberFormat('tr-TR', { style: 'currency', currency: f.currencyCode || 'TRY' }).format(f.kdvTutari)}` : ''}
+                            </div>
+                          )}
+                          {Number(f?.oivTutari) > 0 && (
+                            <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                              ÖİV/ÖTV: {new Intl.NumberFormat('tr-TR', { style: 'currency', currency: f?.currencyCode || 'TRY' }).format(Number(f.oivTutari))}
                             </div>
                           )}
                         </TableCell>

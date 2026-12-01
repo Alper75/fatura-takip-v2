@@ -631,18 +631,40 @@ class AutoInvoiceFetcherService {
       const subtotals = tt['TaxSubtotal'];
       if (!subtotals) continue;
       const subArr = Array.isArray(subtotals) ? subtotals : [subtotals];
+      let bestKdvWeight = -1;
       for (const sub of subArr) {
         const taxCat = sub['TaxCategory'];
-        const taxScheme = taxCat?.['TaxScheme']?.['TaxTypeCode']?.['#text'] || taxCat?.['TaxScheme']?.['TaxTypeCode'];
-        const taxCode = String(getText(taxScheme) || '').trim();
+        const schemeObj = taxCat?.['TaxScheme'] || {};
+        const rawCode =
+          schemeObj?.['TaxTypeCode']?.['#text'] ??
+          schemeObj?.['TaxTypeCode'] ??
+          schemeObj?.['ID']?.['#text'] ??
+          schemeObj?.['ID'];
+        const taxCode = String(getText(rawCode) || '').trim();
+        const rawTaxName = `${getText(schemeObj?.['Name']) || ''} ${getText(taxCat?.['Name']) || ''}`
+          .toLocaleUpperCase('tr-TR')
+          .trim();
         const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
         const percent = parseFloat(getText(sub['Percent'])) || parseFloat(getText(taxCat?.['Percent'])) || 0;
         const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
 
-        if (taxCode === '0015' || taxCode === '15' || !taxCode) {
+        const isNamedSpecialTax =
+          /ÖİV|OIV|İLETİŞİM|ILETISIM|ÖTV|OTV|ÖZEL TÜKETİM|OZEL TUKETIM|KONAKLAMA|TELSİZ|TELSIZ|TÜKETİM VERGİSİ|TUKETIM VERGISI|BTV|DAMGA|BSMV|TRT/.test(
+            rawTaxName
+          );
+        const isKdv =
+          taxCode === '0015' ||
+          taxCode === '15' ||
+          (!taxCode && !isNamedSpecialTax && (!rawTaxName || /KDV|KATMA DEĞER|KATMA DEGER/.test(rawTaxName)));
+
+        if (isKdv) {
           kdvTutari += amount;
           if (percent > 0) {
-            kdvOrani = percent;
+            const weight = taxable > 0 ? taxable : amount;
+            if (weight > bestKdvWeight) {
+              bestKdvWeight = weight;
+              kdvOrani = percent;
+            }
             kdvTaxableAmount += taxable;
             kdvBucketCount++;
             if (percent === 1) kdv1 += amount;
@@ -650,7 +672,7 @@ class AutoInvoiceFetcherService {
             else if (percent === 18 || percent === 20) kdv20 += amount;
           }
         } else {
-          // ÖİV (4080), Telsiz (8001/8002), ÖTV (0071) vb.
+          // ÖİV (4080), Konaklama Vergisi (0059), Telsiz (8001/8002), ÖTV (0071) vb.
           oivTutari += amount;
         }
       }
@@ -719,6 +741,107 @@ class AutoInvoiceFetcherService {
     };
   }
 
+  async _matchExpenseCodeFromCompanyPlan(companyId, rawInvoiceText) {
+    if (!rawInvoiceText) return null;
+    const planRs = await client
+      .execute({
+        sql: "SELECT kod, ad FROM luca_hesap_plani WHERE company_id = ? AND (kod LIKE '770%' OR kod LIKE '760%' OR kod LIKE '740%') ORDER BY kod ASC",
+        args: [companyId],
+      })
+      .catch(() => ({ rows: [] }));
+
+    const allAccounts = (planRs.rows || [])
+      .map((r) => ({
+        kod: String(r.kod || '').trim(),
+        ad: String(r.ad || '').trim(),
+        adUpper: String(r.ad || '').toLocaleUpperCase('tr-TR').trim(),
+      }))
+      .filter((a) => a.kod && a.ad);
+
+    if (allAccounts.length === 0) return null;
+
+    // Yalnızca alt (yaprak) hesapları seç; üst grup hesaplarına atama yapma
+    const leafAccounts = allAccounts.filter(
+      (acc) => !allAccounts.some((other) => other.kod !== acc.kod && other.kod.startsWith(`${acc.kod}.`))
+    );
+    const pool = leafAccounts.length > 0 ? leafAccounts : allAccounts;
+
+    const text = String(rawInvoiceText).toLocaleUpperCase('tr-TR');
+
+    const semanticCategories = [
+      {
+        invoiceMatch: /OTEL|KONAKLAMA|HOTEL|ACCOMMODATION|ACCOMODATION|TURZ\.VE KON/,
+        accountMatch: /KONAKLAMA|OTEL|SEYAHAT/,
+      },
+      {
+        invoiceMatch: /YEMEK|LOKANTA|RESTORAN|RESTAURANT|CAFE|KAFE|YİYECEK|İÇECEK|FOOD|CATERING/,
+        accountMatch: /GIDA|YİYECEK|YEMEK|TEMSİL|AĞIRLAMA/,
+      },
+      {
+        invoiceMatch: /TELEKOM|TURKCELL|VODAFONE|TTNET|SUPERONLINE|TÜRKNET|NETGSM|HABERLEŞME|İLETİŞİM/,
+        accountMatch: /HABERLEŞME|İNTERNET|TELEFON|İLETİŞİM/,
+      },
+      {
+        invoiceMatch: /ELEKTRİK|AKTİF ENERJİ|ENERJİ PERAKENDE|ENERJİ SATIŞ|ENERJİSA|BOĞAZİÇİ ELEKTRİK|AYEDAŞ|BEDAŞ|GEDİZ/,
+        accountMatch: /ELEKTRİK|ENERJİ/,
+      },
+      {
+        invoiceMatch: /\bİSKİ\b|\bASKİ\b|\bİZSU\b|SU BEDELİ|SU FATURASI/,
+        accountMatch: /\bSU GİDER|\bSU\b/,
+      },
+      {
+        invoiceMatch: /DOĞALGAZ|DOGALGAZ|İGDAŞ|BAŞKENTGAZ|GAZ DAĞITIM/,
+        accountMatch: /DOĞALGAZ|GAZ GİDER|ISINMA/,
+      },
+      {
+        invoiceMatch: /AKARYAKIT|MOTORİN|BENZİN|KURŞUNSUZ|OPET|SHELL|PETROL OFİSİ|AYTEMİZ|TÜPRAŞ/,
+        accountMatch: /AKARYAKIT|YAKIT/,
+      },
+      {
+        invoiceMatch: /KARGO|NAKLİYE|LOJİSTİK|YURTİÇİ KARGO|ARAS KARGO|MNG KARGO|SÜRAT KARGO|DHL|UPS/,
+        accountMatch: /KARGO|NAKLİYE/,
+      },
+      {
+        invoiceMatch: /KIRTASİYE/,
+        accountMatch: /KIRTASİYE/,
+      },
+      {
+        invoiceMatch: /NOTER/,
+        accountMatch: /NOTER/,
+      },
+      {
+        invoiceMatch: /OTOPARK|İSPARK/,
+        accountMatch: /OTOPARK/,
+      },
+      {
+        invoiceMatch: /TEMİZLİK/,
+        accountMatch: /TEMİZLİK/,
+      },
+      {
+        invoiceMatch: /MALİ MÜŞAVİR|SMMM|YMM|HUKUK|AVUKAT/,
+        accountMatch: /MÜŞAVİR|HUKUK|DANIŞMANLIK/,
+      },
+      {
+        invoiceMatch: /KOMİSYON/,
+        accountMatch: /KOMİSYON|PAZARLAMA|ÇEŞİTLİ GİDER|MÜTEFERRİK/,
+      },
+    ];
+
+    for (const rule of semanticCategories) {
+      if (rule.invoiceMatch.test(text)) {
+        // Önce 770 alt hesaplarında ara, yoksa 760/740 içinde ara
+        const found770 = pool.find((a) => a.kod.startsWith('770') && rule.accountMatch.test(a.adUpper));
+        if (found770) return found770.kod;
+        const foundAny = pool.find((a) => rule.accountMatch.test(a.adUpper));
+        if (foundAny) return foundAny.kod;
+        // Firmanın hesap planında bu gider türüne özel hesap yoksa YANLIŞ hesaba (ör. Elektrik) atma!
+        return null;
+      }
+    }
+
+    return null;
+  }
+
   // --- Yardımcı: Alış (Gider) Faturasını Kaydet ---
   async _saveIncomingInvoice(companyId, data, isIsletme = false) {
     const id = uuidv4();
@@ -745,7 +868,23 @@ class AutoInvoiceFetcherService {
       }
     }
 
-    // Bilanço firması ise geçmiş alış faturalarından muhasebe kodu öğren
+    // 1. Önce firmanın kayıtlı Yapay Zeka / Akıllı Öğrenme fatura kurallarını kontrol et
+    if (!isIsletme && !muhasebeKodu) {
+      const ruleRs = await client.execute({
+        sql: "SELECT anahtar_kelime, muhasebe_kodu FROM yapay_zeka_kurallari WHERE company_id = ? AND kural_tipi = 'fatura'",
+        args: [companyId]
+      }).catch(() => ({ rows: [] }));
+      const combinedLower = `${data.tedarikciAdi || ''} ${data.faturaAciklama || ''}`.toLocaleLowerCase('tr-TR');
+      for (const r of ruleRs.rows || []) {
+        const kw = String(r.anahtar_kelime || '').trim().toLocaleLowerCase('tr-TR');
+        if (kw && combinedLower.includes(kw) && r.muhasebe_kodu) {
+          muhasebeKodu = r.muhasebe_kodu;
+          break;
+        }
+      }
+    }
+
+    // 2. Bilanço firması ise geçmiş alış faturalarından muhasebe kodu öğren
     if (!isIsletme && !muhasebeKodu && data.tedarikciVkn) {
       const pastAlis = await client.execute({
         sql: "SELECT muhasebe_kodu FROM alis_faturalari WHERE company_id = ? AND tedarikci_vkn = ? AND muhasebe_kodu IS NOT NULL AND muhasebe_kodu != '' ORDER BY id DESC LIMIT 1",
@@ -756,11 +895,12 @@ class AutoInvoiceFetcherService {
       }
     }
 
+    // 3. Sabit kod uydurmak yerine firmanın KENDİ Luca Hesap Planı'ndaki alt hesaplardan anlamsal eşleştirme yap
     if (!isIsletme && !muhasebeKodu) {
-      const textToSearch = `${data.tedarikciAdi || ''} ${data.faturaAciklama || ''}`.toUpperCase();
-      if (/ELEKTRİK|ENERJİ|OTEL|KONAKLAMA|YEMEK|LOKANTA|RESTORAN|PETROL|AKARYAKIT|KOMİSYON|TELEKOM|TURKCELL|VODAFONE|KIRTASİYE/.test(textToSearch)) {
-        muhasebeKodu = '770.03.001';
-      }
+      muhasebeKodu = await this._matchExpenseCodeFromCompanyPlan(
+        companyId,
+        `${data.tedarikciAdi || ''} ${data.faturaAciklama || ''}`
+      );
     }
 
     const desc = isIsletme 

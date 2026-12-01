@@ -274,6 +274,7 @@ export function AlisFaturaListesi() {
       'KDV Oranı (%)': fatura.kdvOrani,
       'Matrah (TL)': fatura.matrah,
       'KDV Tutarı (TL)': fatura.kdvTutari,
+      'ÖİV / ÖTV (TL)': Number((fatura as any).oivTutari) || 0,
       'Toplam Tutar (TL)': fatura.toplamTutar,
       'Ödeme Durumu': ODEME_DURUMU_LABELS[fatura.odemeDurumu],
       'Ödeme Tarihi': fatura.odemeTarihi || '-',
@@ -490,6 +491,11 @@ export function AlisFaturaListesi() {
                         <span className="text-xs text-slate-400">%{fatura.kdvOrani}</span>
                         <br />
                         {formatCurrency(fatura.kdvTutari)}
+                        {Number((fatura as any).oivTutari) > 0 && (
+                          <div className="text-[10px] text-amber-700 font-semibold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 mt-1 inline-block">
+                            ÖİV/ÖTV: {formatCurrency(Number((fatura as any).oivTutari))}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="text-right font-semibold text-slate-900">
                         <div>{formatCurrency(fatura.toplamTutar)}</div>

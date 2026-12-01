@@ -13,6 +13,35 @@ import { evrenClient } from '../services/evrenClient.js';
 import { saveBase64File, saveBufferFile, saveTextFile, getTextFileIfExists } from '../services/fileStorage.js';
 import { xmlParser, n } from '../utils/shared.js';
 
+function isUblSubtotalKdv(taxCat, getText) {
+  const schemeObj = taxCat?.['TaxScheme'] || {};
+  const rawCode =
+    schemeObj?.['TaxTypeCode']?.['#text'] ??
+    schemeObj?.['TaxTypeCode'] ??
+    schemeObj?.['ID']?.['#text'] ??
+    schemeObj?.['ID'];
+  const taxCode = String(getText(rawCode) || '').trim();
+  const rawTaxName = `${getText(schemeObj?.['Name']) || ''} ${getText(taxCat?.['Name']) || ''}`
+    .toLocaleUpperCase('tr-TR')
+    .trim();
+
+  if (taxCode === '0015' || taxCode === '15') return true;
+  if (taxCode && taxCode !== '0015' && taxCode !== '15' && taxCode.toUpperCase() !== 'KDV') {
+    return false;
+  }
+
+  // Vergi kodu boş bırakılmışsa isimden ÖİV / ÖTV / Konaklama / Telsiz / BTV olup olmadığını kontrol et
+  if (
+    /ÖİV|OIV|İLETİŞİM|ILETISIM|ÖTV|OTV|ÖZEL TÜKETİM|OZEL TUKETIM|KONAKLAMA|TELSİZ|TELSIZ|TÜKETİM VERGİSİ|TUKETIM VERGISI|BTV|DAMGA|BSMV|TRT/.test(
+      rawTaxName
+    )
+  ) {
+    return false;
+  }
+
+  return !rawTaxName || /KDV|KATMA DEĞER|KATMA DEGER/.test(rawTaxName);
+}
+
 export async function getIntegratorSettings(req, res) {
   try {
     const keys = [
@@ -270,7 +299,7 @@ export async function getElogoGelenFaturalar(req, res) {
     const existingMap = new Map();
     try {
       const existingInvoicesRs = await client.execute({
-        sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, toplam_tutar, matrah, kdv_orani, kdv_tutari, oiv_tutari, mal_hizmet_adi, aciklama, gib_uuid FROM alis_faturalari WHERE company_id = ?',
+        sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, toplam_tutar, matrah, kdv_orani, kdv_tutari, oiv_tutari, mal_hizmet_adi, aciklama, gib_uuid, luca_transferred_at FROM alis_faturalari WHERE company_id = ?',
         args: [companyId]
       });
       for (const row of existingInvoicesRs.rows) {
@@ -286,27 +315,42 @@ export async function getElogoGelenFaturalar(req, res) {
         const uuid = doc.documentUuid || doc.uuid;
         const docId = doc.documentId || '';
         
-        // Eğer veritabanımızda varsa doğrudan veritabanından al
+        // Eğer veritabanımızda varsa ve vergi dağılımı tutarlıysa doğrudan veritabanından al;
+        // eski kayıtta ÖİV/ÖTV KDV'ye karışmışsa (matrah * oran != kdv_tutari) XML'den yeniden çözüp onar!
         const exByUuid = uuid ? existingMap.get(String(uuid).toLowerCase().trim()) : null;
         const exByNo = docId ? existingMap.get(String(docId).toLowerCase().trim()) : null;
         const ex = exByUuid || exByNo;
+        let needsTaxHealRow = null;
         if (ex) {
-          return {
-            ...doc,
-            faturaNo: ex.fatura_no || docId,
-            uuid: ex.gib_uuid || uuid,
-            senderName: ex.tedarikci_adi || 'Kayıtlı Cari',
-            senderVkn: ex.tedarikci_vkn || '-',
-            issueDate: ex.fatura_tarihi,
-            payableAmount: parseFloat(ex.toplam_tutar) || 0,
-            currencyCode: 'TRY',
-            matrah: parseFloat(ex.matrah) || 0,
-            kdvOrani: parseFloat(ex.kdv_orani) || 20,
-            kdvTutari: parseFloat(ex.kdv_tutari) || 0,
-            oivTutari: parseFloat(ex.oiv_tutari) || 0,
-            faturaAciklama: ex.aciklama || ex.mal_hizmet_adi || 'Kayıtlı Alış Faturası',
-            isAlreadySaved: true
-          };
+          const exPayable = parseFloat(ex.toplam_tutar) || 0;
+          const exMatrah = parseFloat(ex.matrah) || 0;
+          const exKdvOrani = parseFloat(ex.kdv_orani) || 20;
+          const exKdv = parseFloat(ex.kdv_tutari) || 0;
+          const exOiv = parseFloat(ex.oiv_tutari) || 0;
+          const expectedSimpleKdv = Math.round(((exMatrah * exKdvOrani) / 100) * 100) / 100;
+          const sumMismatch = exPayable > 0 && Math.abs(exMatrah + exKdv + exOiv - exPayable) > 0.5;
+          const lumpedSpecialTax =
+            exOiv === 0 && exMatrah > 0 && exKdv > 0 && Math.abs(exKdv - expectedSimpleKdv) > 1.5;
+
+          if (!sumMismatch && !lumpedSpecialTax) {
+            return {
+              ...doc,
+              faturaNo: ex.fatura_no || docId,
+              uuid: ex.gib_uuid || uuid,
+              senderName: ex.tedarikci_adi || 'Kayıtlı Cari',
+              senderVkn: ex.tedarikci_vkn || '-',
+              issueDate: ex.fatura_tarihi,
+              payableAmount: exPayable,
+              currencyCode: 'TRY',
+              matrah: exMatrah,
+              kdvOrani: exKdvOrani,
+              kdvTutari: exKdv,
+              oivTutari: exOiv,
+              faturaAciklama: ex.aciklama || ex.mal_hizmet_adi || 'Kayıtlı Alış Faturası',
+              isAlreadySaved: true
+            };
+          }
+          needsTaxHealRow = ex;
         }
 
         if (!uuid) return { ...doc, senderName: 'Geçersiz UUID', faturaNo: doc.documentId || '-' };
@@ -399,7 +443,7 @@ export async function getElogoGelenFaturalar(req, res) {
             const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
             const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
             
-            if (taxCode === '0015' || taxCode === '15' || !taxCode) {
+            if (isUblSubtotalKdv(taxCat, getText)) {
               kdvTutari += amount;
               if (percent > 0) {
                 const weight = taxable > 0 ? taxable : amount;
@@ -487,6 +531,27 @@ export async function getElogoGelenFaturalar(req, res) {
           };
         });
 
+        if (needsTaxHealRow && !needsTaxHealRow.luca_transferred_at) {
+          await client
+            .execute({
+              sql: `UPDATE alis_faturalari
+                    SET matrah = ?, kdv_orani = ?, kdv_tutari = ?, kdv1 = ?, kdv10 = ?, kdv20 = ?, oiv_tutari = ?
+                    WHERE id = ? AND company_id = ?`,
+              args: [
+                Math.round(matrah * 100) / 100,
+                kdvOrani || 20,
+                Math.round(kdvTutari * 100) / 100,
+                Math.round(kdv1 * 100) / 100,
+                Math.round(kdv10 * 100) / 100,
+                Math.round(kdv20 * 100) / 100,
+                Math.round(oivTutari * 100) / 100,
+                needsTaxHealRow.id,
+                companyId,
+              ],
+            })
+            .catch((e) => console.warn('Auto tax heal warning:', e.message));
+        }
+
         return {
           ...doc,
           faturaNo,
@@ -508,7 +573,8 @@ export async function getElogoGelenFaturalar(req, res) {
           tevkifatOrani,
           tevkifatTutari,
           faturaAciklama,
-          items
+          items,
+          isAlreadySaved: Boolean(needsTaxHealRow)
         };
       } catch (err) {
         console.error('Invoice parse error for UUID', doc.documentUuid, err);
@@ -669,7 +735,7 @@ export async function getElogoGidenFaturalar(req, res) {
             const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
             const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
             
-            if (taxCode === '0015' || taxCode === '15' || !taxCode) {
+            if (isUblSubtotalKdv(taxCat, getText)) {
               kdvTutari += amount;
               if (percent > 0) {
                 const weight = taxable > 0 ? taxable : amount;
@@ -1222,7 +1288,7 @@ export async function getUyumsoftGelenFaturalar(req, res) {
             const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
             const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
             
-            if (taxCode === '0015' || taxCode === '15' || !taxCode) { // 0015 KDV Kodudur
+            if (isUblSubtotalKdv(taxCat, getText)) { // 0015 KDV Kodudur
               kdvTutari += amount;
               if (percent > 0) {
                 kdvOrani = percent;
@@ -1521,7 +1587,7 @@ export async function cronSyncElogo(req, res) {
               const percent = parseFloat(getText(sub['Percent'])) || parseFloat(getText(taxCat?.['Percent'])) || 0;
               const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
 
-              if (taxCode === '0015' || taxCode === '15' || taxCode === 15 || !taxCode) {
+              if (isUblSubtotalKdv(taxCat, getText)) {
                 kdvTutari += amount;
                 kdvOrani = percent;
               } else {
@@ -1651,7 +1717,7 @@ function parseElogoXmlTaxes(xmlText) {
       const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
       const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
 
-      if (taxCode === '0015' || taxCode === '15' || !taxCode) {
+      if (isUblSubtotalKdv(taxCat, getText)) {
         kdvTutari += amount;
         if (percent > 0) {
           const weight = taxable > 0 ? taxable : amount;

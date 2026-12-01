@@ -136,6 +136,38 @@ export function IntegrationImportPreviewModal({ isOpen, onClose, invoices, impor
           }
         }
 
+        // Geçmişte bu VKN yoksa, firmanın kendi Luca Hesap Planı'ndaki alt hesaplardan anlamsal öneri üret
+        if (!pastMuhasebeKodu && Array.isArray(lucaAccounts) && lucaAccounts.length > 0) {
+          const expAccounts = lucaAccounts.filter((a: any) => a?.kod && /^(770|760|740)/.test(String(a.kod)));
+          const leafExp = expAccounts.filter(
+            (a: any) => !expAccounts.some((o: any) => o.kod !== a.kod && String(o.kod).startsWith(`${a.kod}.`))
+          );
+          const pool = leafExp.length > 0 ? leafExp : expAccounts;
+          const invText = `${item.senderName || ''} ${item.faturaAciklama || ''}`.toLocaleUpperCase('tr-TR');
+          const semanticMap: Array<{ inv: RegExp; acc: RegExp }> = [
+            { inv: /OTEL|KONAKLAMA|HOTEL|ACCOMMODATION|ACCOMODATION|TURZ\.VE KON/, acc: /KONAKLAMA|OTEL|SEYAHAT/ },
+            { inv: /YEMEK|LOKANTA|RESTORAN|RESTAURANT|CAFE|YİYECEK|İÇECEK|FOOD/, acc: /GIDA|YİYECEK|YEMEK|TEMSİL|AĞIRLAMA/ },
+            { inv: /TELEKOM|TURKCELL|VODAFONE|TTNET|SUPERONLINE|TÜRKNET|NETGSM|HABERLEŞME|İLETİŞİM/, acc: /HABERLEŞME|İNTERNET|TELEFON|İLETİŞİM/ },
+            { inv: /ELEKTRİK|AKTİF ENERJİ|ENERJİ PERAKENDE|ENERJİSA|BOĞAZİÇİ ELEKTRİK|AYEDAŞ|BEDAŞ/, acc: /ELEKTRİK|ENERJİ/ },
+            { inv: /\bİSKİ\b|\bASKİ\b|\bİZSU\b|SU BEDELİ/, acc: /\bSU GİDER|\bSU\b/ },
+            { inv: /DOĞALGAZ|DOGALGAZ|İGDAŞ|GAZ DAĞITIM/, acc: /DOĞALGAZ|GAZ GİDER|ISINMA/ },
+            { inv: /AKARYAKIT|MOTORİN|BENZİN|OPET|SHELL|PETROL OFİSİ/, acc: /AKARYAKIT|YAKIT/ },
+            { inv: /KARGO|NAKLİYE|LOJİSTİK|YURTİÇİ KARGO|ARAS KARGO|MNG KARGO/, acc: /KARGO|NAKLİYE/ },
+            { inv: /KIRTASİYE/, acc: /KIRTASİYE/ },
+            { inv: /NOTER/, acc: /NOTER/ },
+            { inv: /OTOPARK|İSPARK/, acc: /OTOPARK/ },
+          ];
+          for (const rule of semanticMap) {
+            if (rule.inv.test(invText)) {
+              const hit =
+                pool.find((a: any) => String(a.kod).startsWith('770') && rule.acc.test(String(a.ad || '').toLocaleUpperCase('tr-TR'))) ||
+                pool.find((a: any) => rule.acc.test(String(a.ad || '').toLocaleUpperCase('tr-TR')));
+              if (hit) pastMuhasebeKodu = hit.kod;
+              break;
+            }
+          }
+        }
+
         return { ...item, cariId, muhasebeKodu: pastMuhasebeKodu };
       });
       setItems(mappedInvoices);
@@ -319,7 +351,17 @@ export function IntegrationImportPreviewModal({ isOpen, onClose, invoices, impor
                       {aciklamaText}
                     </TableCell>
                     <TableCell className="text-right font-bold text-emerald-600 text-sm whitespace-nowrap">
-                      {formatCurrency(item.payableAmount || item.toplamTutar)}
+                      <div>{formatCurrency(item.payableAmount || item.toplamTutar)}</div>
+                      {(Number(item.kdvTutari) > 0 || Number(item.oivTutari) > 0) && (
+                        <div className="text-[10px] font-normal text-slate-500 mt-0.5">
+                          KDV: {formatCurrency(item.kdvTutari || 0)}
+                          {Number(item.oivTutari) > 0 && (
+                            <span className="ml-1 text-amber-700 font-semibold">
+                              · ÖİV/ÖTV: {formatCurrency(item.oivTutari)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="align-middle">
                       <select 
