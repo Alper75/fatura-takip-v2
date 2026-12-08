@@ -153,6 +153,16 @@ export function MuhasebeFisInceleme() {
   };
 
   // Varsayılan Mahsup Fişi Maddelerini Hesaplama Fonksiyonu
+  // KDV dışı ek vergiler (oiv_tutari) içinden ÖTV/BTV/TRT (maliyete giren) ve Konaklama/Damga/BSMV (gider)
+  // kısımlarını ayırır; kalanı ÖİV / Telsiz gibi KKEG vergilerdir. Eski kayıtlarda (kırılım yoksa) tümü KKEG kalır.
+  const splitEkVergiler = (f: AlisFatura, oivTutari: number) => {
+    const otv = Math.max(0, parseFloat(String(f.otvTutari || 0)) || 0);
+    const konaklama = Math.max(0, parseFloat(String(f.konaklamaVergisi || 0)) || 0);
+    const gidereEklenen = Math.round(Math.min(oivTutari, otv + konaklama) * 100) / 100;
+    const kkegVergi = Math.round((oivTutari - gidereEklenen) * 100) / 100;
+    return { gidereEklenen, kkegVergi: kkegVergi > 0 ? kkegVergi : 0 };
+  };
+
   const generateDefaultMahsupRows = (fatura: AlisFatura, giderKoduParam?: string, karsiKoduParam?: string, kdvKoduParam?: string): MahsupSatir[] => {
     const toplamTutar = parseFloat(String(fatura.toplamTutar || 0)) || 0;
     const kdvOrani = parseFloat(String(fatura.kdvOrani || 20)) || 0;
@@ -257,16 +267,43 @@ export function MuhasebeFisInceleme() {
     }
 
     if (oivTutari > 0) {
-      const oivKodu = kdvSettings?.oivKodu || '689.01';
-      rows.push({
-        id: `row_${Date.now()}_${mNo}`,
-        maddeNo: mNo++,
-        kod: oivKodu,
-        ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
-        borc: oivTutari,
-        alacak: 0,
-        aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
-      });
+      const { gidereEklenen, kkegVergi } = splitEkVergiler(fatura, oivTutari);
+      if (gidereEklenen > 0) {
+        const gidereEkPay = isVehicleExpense ? Math.round(gidereEklenen * 0.7 * 100) / 100 : gidereEklenen;
+        rows.push({
+          id: `row_${Date.now()}_${mNo}`,
+          maddeNo: mNo++,
+          kod: giderKodu,
+          ad: getAccountName(giderKodu),
+          borc: gidereEkPay,
+          alacak: 0,
+          aciklama: `ÖTV / BTV / Konaklama Vergisi (Gidere Eklenen${isVehicleExpense ? ' %70 Pay' : ''})`
+        });
+        const gidereEkKkeg = Math.round((gidereEklenen - gidereEkPay) * 100) / 100;
+        if (gidereEkKkeg > 0) {
+          rows.push({
+            id: `row_${Date.now()}_${mNo}`,
+            maddeNo: mNo++,
+            kod: kkegKodu,
+            ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
+            borc: gidereEkKkeg,
+            alacak: 0,
+            aciklama: `Binek Araç Kısıtı (%30 KKEG: ÖTV/Ek Vergi ${gidereEkKkeg} TL)`
+          });
+        }
+      }
+      if (kkegVergi > 0) {
+        const oivKodu = kdvSettings?.oivKodu || '689.01';
+        rows.push({
+          id: `row_${Date.now()}_${mNo}`,
+          maddeNo: mNo++,
+          kod: oivKodu,
+          ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
+          borc: kkegVergi,
+          alacak: 0,
+          aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
+        });
+      }
     }
 
     if (tevkifatTutari > 0) {
@@ -618,16 +655,43 @@ export function MuhasebeFisInceleme() {
     ];
 
     if (oivTutari > 0) {
-      const oivKodu = kdvSettings?.oivKodu || '689.01';
-      splitRows.push({
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: oivKodu,
-        ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
-        borc: oivTutari,
-        alacak: 0,
-        aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
-      });
+      const { gidereEklenen, kkegVergi } = splitEkVergiler(currentFatura, oivTutari);
+      if (gidereEklenen > 0) {
+        const gidereEkPay = Math.round(gidereEklenen * 0.7 * 100) / 100;
+        const gidereEkKkeg = Math.round((gidereEklenen - gidereEkPay) * 100) / 100;
+        splitRows.push({
+          id: 'row_' + Date.now() + '_' + mNo,
+          maddeNo: mNo++,
+          kod: giderKodu,
+          ad: getAccountName(giderKodu),
+          borc: gidereEkPay,
+          alacak: 0,
+          aciklama: `ÖTV / BTV / Konaklama Vergisi (Gidere Eklenen %70 Pay)`
+        });
+        if (gidereEkKkeg > 0) {
+          splitRows.push({
+            id: 'row_' + Date.now() + '_' + mNo,
+            maddeNo: mNo++,
+            kod: kkegKodu,
+            ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
+            borc: gidereEkKkeg,
+            alacak: 0,
+            aciklama: `Binek Araç Kısıtı (%30 KKEG: ÖTV/Ek Vergi ${gidereEkKkeg} TL)`
+          });
+        }
+      }
+      if (kkegVergi > 0) {
+        const oivKodu = kdvSettings?.oivKodu || '689.01';
+        splitRows.push({
+          id: 'row_' + Date.now() + '_' + mNo,
+          maddeNo: mNo++,
+          kod: oivKodu,
+          ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
+          borc: kkegVergi,
+          alacak: 0,
+          aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
+        });
+      }
     }
 
     if (tevkifatTutari > 0) {

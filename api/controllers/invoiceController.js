@@ -445,7 +445,7 @@ export async function importFromLogo(req, res) {
   }
   
   try {
-    const { faturaNo, senderName, senderVkn, issueDate, payableAmount, currencyCode, uuid, matrah, kdvOrani, kdvTutari, kdv1, kdv10, kdv20, oivTutari, faturaAciklama, muhasebeKodu, cariId } = invoice;
+    const { faturaNo, senderName, senderVkn, issueDate, payableAmount, currencyCode, uuid, matrah, kdvOrani, kdvTutari, kdv1, kdv10, kdv20, oivTutari, otvTutari, konaklamaVergisi, vergiDetayJson, faturaAciklama, muhasebeKodu, cariId } = invoice;
     const islemTarihi = issueDate ? issueDate.split('T')[0] : new Date().toISOString().split('T')[0];
     
     // Check if invoice already exists
@@ -524,8 +524,9 @@ export async function importFromLogo(req, res) {
          toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
          stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, 
-         aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari,
+         otv_tutari, konaklama_vergisi, vergi_detay_json) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id, faturaNo, islemTarihi, senderName, senderVkn, faturaAciklama || cleanAciklama,
         payableAmount, kdvOrani || 0, kdvTutari || 0, matrah || 0, '0', 0,
@@ -535,7 +536,10 @@ export async function importFromLogo(req, res) {
         Number(kdv1) || (kdvOrani === 1 ? kdvTutari : 0),
         Number(kdv10) || (kdvOrani === 10 || kdvOrani === 8 ? kdvTutari : 0),
         Number(kdv20) || (kdvOrani === 20 || kdvOrani === 18 ? kdvTutari : 0),
-        oivTutari || 0
+        oivTutari || 0,
+        Number(otvTutari) || 0,
+        Number(konaklamaVergisi) || 0,
+        typeof vergiDetayJson === 'string' ? vergiDetayJson : null
       ]
     });
 
@@ -995,7 +999,7 @@ export async function deleteSatisFatura(req, res) {
 export async function getAlisFaturalari(req, res) {
   try {
     const rs = await client.execute({
-      sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi, toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, stopaj_orani, stopaj_tutari, kdv1, kdv10, kdv20, oiv_tutari, muhasebe_kodu, karsi_hesap_kodu, kdv_hesap_kodu, pdf_dosya, pdf_dosya_adi, odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, aciklama, olusturma_tarihi, urun_id, depo_id, vehicle_plate, gib_uuid, mahsup_satirlari, has_kkeg, luca_transferred_at, COALESCE(odenen_tutar, 0) as odenen_tutar, kalan_tutar FROM alis_faturalari WHERE company_id = ? ORDER BY olusturma_tarihi DESC',
+      sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi, toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, stopaj_orani, stopaj_tutari, kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, muhasebe_kodu, karsi_hesap_kodu, kdv_hesap_kodu, pdf_dosya, pdf_dosya_adi, odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, aciklama, olusturma_tarihi, urun_id, depo_id, vehicle_plate, gib_uuid, mahsup_satirlari, has_kkeg, luca_transferred_at, COALESCE(odenen_tutar, 0) as odenen_tutar, kalan_tutar FROM alis_faturalari WHERE company_id = ? ORDER BY olusturma_tarihi DESC',
       args: [req.user.companyId]
     });
     
@@ -1064,6 +1068,7 @@ export async function getAlisFaturalari(req, res) {
         kdvOrani: r.kdv_orani, kdvTutari: r.kdv_tutari, matrah: r.matrah, tevkifatOrani: r.tevkifat_orani, 
         tevkifatTutari: r.tevkifat_tutari, stopajOrani: r.stopaj_orani, stopajTutari: r.stopaj_tutari, 
         kdv1: r.kdv1, kdv10: r.kdv10, kdv20: r.kdv20, oivTutari: r.oiv_tutari,
+        otvTutari: Number(r.otv_tutari) || 0, konaklamaVergisi: Number(r.konaklama_vergisi) || 0,
         muhasebeKodu: r.muhasebe_kodu, karsiHesapKodu: r.karsi_hesap_kodu, kdvHesapKodu: r.kdv_hesap_kodu, pdfDosya: cleanPdf, pdfDosyaAdi: r.pdf_dosya_adi, 
         odemeTarihi: r.odeme_tarihi, odemeDurumu: r.odeme_durumu, odemeDekontu: cleanDekont, 
         odemeDekontuAdi: r.odeme_dekontu_adi, cariId: r.cari_id, vadeTarihi: r.vade_tarihi, 
@@ -1133,6 +1138,8 @@ export async function getAlisFaturaById(req, res) {
       kdvOrani: r.kdv_orani, kdvTutari: r.kdv_tutari, matrah: r.matrah, tevkifatOrani: r.tevkifat_orani, 
       tevkifatTutari: r.tevkifat_tutari, stopajOrani: r.stopaj_orani, stopajTutari: r.stopaj_tutari, 
       kdv1: r.kdv1, kdv10: r.kdv10, kdv20: r.kdv20, oivTutari: r.oiv_tutari,
+      otvTutari: Number(r.otv_tutari) || 0, konaklamaVergisi: Number(r.konaklama_vergisi) || 0,
+      vergiDetayJson: r.vergi_detay_json || null,
       muhasebeKodu: r.muhasebe_kodu, karsiHesapKodu: r.karsi_hesap_kodu, kdvHesapKodu: r.kdv_hesap_kodu, pdfDosya: cleanPdf, pdfDosyaAdi: r.pdf_dosya_adi, 
       odemeTarihi: r.odeme_tarihi, odemeDurumu: r.odeme_durumu, odemeDekontu: cleanDekont, 
       odemeDekontuAdi: r.odeme_dekontu_adi, cariId: r.cari_id, vadeTarihi: r.vade_tarihi, 

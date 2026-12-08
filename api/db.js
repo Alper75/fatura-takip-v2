@@ -477,6 +477,21 @@ export async function initDb() {
       }
     } catch (e) {}
 
+    // GİB vergi kırılımı (oiv_tutari = KDV dışı tüm ek vergiler toplamı olarak KALIR;
+    // otv_tutari = maliyete eklenen ÖTV/BTV/TRT..., konaklama_vergisi = KKEG olmayan Konaklama/Damga/BSMV,
+    // vergi_detay_json = XML'deki tüm KDV dışı TaxSubtotal satırları)
+    for (const tbl of ['alis_faturalari', 'satis_faturalari']) {
+      try {
+        const info = await client.execute(`PRAGMA table_info(${tbl})`);
+        const has = (c) => info.rows.some((col) => col.name === c);
+        if (!has('otv_tutari')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN otv_tutari REAL DEFAULT 0`);
+        if (!has('konaklama_vergisi')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN konaklama_vergisi REAL DEFAULT 0`);
+        if (!has('vergi_detay_json')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN vergi_detay_json TEXT`);
+      } catch (e) {
+        console.warn(`[db] ${tbl} vergi kırılım kolonları eklenemedi:`, e.message);
+      }
+    }
+
     // Mutabakatlar - store file as base64 in DB to survive server restarts
     try {
       const mutInfo = await client.execute(`PRAGMA table_info(mutabakatlar)`);

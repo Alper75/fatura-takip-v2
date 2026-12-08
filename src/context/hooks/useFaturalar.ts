@@ -496,7 +496,12 @@ export function useFaturalar({
     const toplamAlisTevkifat = aylikAlislar.reduce((acc, f) => acc + (Number(f.tevkifatTutari) || 0), 0);
     const toplamSatisStopaj = aylikSatislar.reduce((acc, f) => acc + (Number(f.stopajTutari) || 0), 0);
     const toplamAlisStopaj = aylikAlislar.reduce((acc, f) => acc + (Number(f.stopajTutari) || 0), 0);
-    const toplamOivTutari = aylikAlislar.reduce((acc, f) => acc + (Number(f.oivTutari) || 0), 0);
+    // Yalnızca KKEG olan ek vergiler (ÖİV / Telsiz); ÖTV/BTV ve Konaklama/Damga gider kısmı hariç
+    const toplamOivTutari = aylikAlislar.reduce((acc, f) => {
+      const oiv = Number(f.oivTutari) || 0;
+      const gidereEk = Math.min(oiv, Math.max(0, Number(f.otvTutari) || 0) + Math.max(0, Number(f.konaklamaVergisi) || 0));
+      return acc + Math.max(0, oiv - gidereEk);
+    }, 0);
     const aylikSatisMatrah = aylikSatislar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0);
     const aylikAlisMatrah = aylikAlislar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0);
 

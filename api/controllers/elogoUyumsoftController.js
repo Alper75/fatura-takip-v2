@@ -12,6 +12,7 @@ import { stockSyncService } from '../services/stockSyncService.js';
 import { evrenClient } from '../services/evrenClient.js';
 import { saveBase64File, saveBufferFile, saveTextFile, getTextFileIfExists } from '../services/fileStorage.js';
 import { xmlParser, n } from '../utils/shared.js';
+import { createSpecialTaxAccumulator } from '../utils/ublTaxClassifier.js';
 
 function isUblSubtotalKdv(taxCat, getText) {
   const schemeObj = taxCat?.['TaxScheme'] || {};
@@ -299,7 +300,7 @@ export async function getElogoGelenFaturalar(req, res) {
     const existingMap = new Map();
     try {
       const existingInvoicesRs = await client.execute({
-        sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, toplam_tutar, matrah, kdv_orani, kdv_tutari, oiv_tutari, mal_hizmet_adi, aciklama, gib_uuid, luca_transferred_at FROM alis_faturalari WHERE company_id = ?',
+        sql: 'SELECT id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, toplam_tutar, matrah, kdv_orani, kdv_tutari, oiv_tutari, otv_tutari, konaklama_vergisi, mal_hizmet_adi, aciklama, gib_uuid, luca_transferred_at FROM alis_faturalari WHERE company_id = ?',
         args: [companyId]
       });
       for (const row of existingInvoicesRs.rows) {
@@ -346,6 +347,8 @@ export async function getElogoGelenFaturalar(req, res) {
               kdvOrani: exKdvOrani,
               kdvTutari: exKdv,
               oivTutari: exOiv,
+              otvTutari: Number(ex.otv_tutari) || 0,
+              konaklamaVergisi: Number(ex.konaklama_vergisi) || 0,
               faturaAciklama: ex.aciklama || ex.mal_hizmet_adi || 'Kayıtlı Alış Faturası',
               isAlreadySaved: true
             };
@@ -419,6 +422,7 @@ export async function getElogoGelenFaturalar(req, res) {
         let kdvOrani = 0;
         let bestKdvWeight = -1;
         let oivTutari = 0;
+        const specialTaxAcc = createSpecialTaxAccumulator();
         let kdv1 = 0;
         let kdv10 = 0;
         let kdv20 = 0;
@@ -459,6 +463,7 @@ export async function getElogoGelenFaturalar(req, res) {
               }
             } else {
               oivTutari += amount;
+              specialTaxAcc.add(taxCat, sub, getText);
             }
           }
         }
@@ -532,10 +537,12 @@ export async function getElogoGelenFaturalar(req, res) {
         });
 
         if (needsTaxHealRow && !needsTaxHealRow.luca_transferred_at) {
+          const healSplit = specialTaxAcc.result(oivTutari);
           await client
             .execute({
               sql: `UPDATE alis_faturalari
-                    SET matrah = ?, kdv_orani = ?, kdv_tutari = ?, kdv1 = ?, kdv10 = ?, kdv20 = ?, oiv_tutari = ?
+                    SET matrah = ?, kdv_orani = ?, kdv_tutari = ?, kdv1 = ?, kdv10 = ?, kdv20 = ?, oiv_tutari = ?,
+                        otv_tutari = ?, konaklama_vergisi = ?, vergi_detay_json = ?
                     WHERE id = ? AND company_id = ?`,
               args: [
                 Math.round(matrah * 100) / 100,
@@ -545,6 +552,9 @@ export async function getElogoGelenFaturalar(req, res) {
                 Math.round(kdv10 * 100) / 100,
                 Math.round(kdv20 * 100) / 100,
                 Math.round(oivTutari * 100) / 100,
+                healSplit.otvTutari,
+                healSplit.konaklamaVergisi,
+                healSplit.vergiDetayJson,
                 needsTaxHealRow.id,
                 companyId,
               ],
@@ -568,6 +578,7 @@ export async function getElogoGelenFaturalar(req, res) {
           kdv10,
           kdv20,
           oivTutari,
+          ...specialTaxAcc.result(oivTutari),
           stopajOrani,
           stopajTutari,
           tevkifatOrani,
@@ -711,6 +722,7 @@ export async function getElogoGidenFaturalar(req, res) {
         let kdvOrani = 0;
         let bestKdvWeight = -1;
         let oivTutari = 0;
+        const specialTaxAcc = createSpecialTaxAccumulator();
         let kdv1 = 0;
         let kdv10 = 0;
         let kdv20 = 0;
@@ -751,6 +763,7 @@ export async function getElogoGidenFaturalar(req, res) {
               }
             } else {
               oivTutari += amount;
+              specialTaxAcc.add(taxCat, sub, getText);
             }
           }
         }
@@ -836,6 +849,7 @@ export async function getElogoGidenFaturalar(req, res) {
           kdvOrani,
           kdvTutari,
           oivTutari,
+          ...specialTaxAcc.result(oivTutari),
           stopajOrani,
           stopajTutari,
           tevkifatOrani,
@@ -1264,6 +1278,7 @@ export async function getUyumsoftGelenFaturalar(req, res) {
         let kdvOrani = 0;
         let bestKdvWeight = -1;
         let oivTutari = 0;
+        const specialTaxAcc = createSpecialTaxAccumulator();
         let kdv1 = 0;
         let kdv10 = 0;
         let kdv20 = 0;
@@ -1301,6 +1316,7 @@ export async function getUyumsoftGelenFaturalar(req, res) {
             } else {
               // ÖİV (4080), ÖTV (0071), TK (8001, 8002) vb. tüm diğer vergiler
               oivTutari += amount;
+              specialTaxAcc.add(taxCat, sub, getText);
             }
           }
         }
@@ -1387,6 +1403,7 @@ export async function getUyumsoftGelenFaturalar(req, res) {
           kdv10,
           kdv20,
           oivTutari,
+          ...specialTaxAcc.result(oivTutari),
           stopajOrani,
           stopajTutari,
           tevkifatOrani,
@@ -1574,6 +1591,7 @@ export async function cronSyncElogo(req, res) {
           let kdvTutari = 0; 
           let kdvOrani = 0;
           let oivTutari = 0;
+          const specialTaxAcc = createSpecialTaxAccumulator();
           const taxTotal = inv['TaxTotal'];
           const taxTotalArray = Array.isArray(taxTotal) ? taxTotal : (taxTotal ? [taxTotal] : []);
           for (const tt of taxTotalArray) {
@@ -1592,6 +1610,7 @@ export async function cronSyncElogo(req, res) {
                 kdvOrani = percent;
               } else {
                 oivTutari += amount;
+                specialTaxAcc.add(taxCat, sub, getText);
               }
             }
           }
@@ -1634,6 +1653,7 @@ export async function cronSyncElogo(req, res) {
           } catch(e) { console.error("Cron PDF fetch error:", e); }
 
           // DB Insert
+          const cronSplit = specialTaxAcc.result(oivTutari);
           const id = uuidv4();
           await client.execute({
             sql: `INSERT INTO alis_faturalari 
@@ -1641,15 +1661,17 @@ export async function cronSyncElogo(req, res) {
                toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
                stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
                odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, 
-               aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari) 
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari,
+               otv_tutari, konaklama_vergisi, vergi_detay_json) 
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               id, faturaNo, islemTarihi, senderName, senderVkn, faturaAciklama,
               payableAmount, kdvOrani || 0, kdvTutari || 0, matrah || 0, '0', 0,
               '0', 0, null, null, pdfDosyaBase64, pdfDosyaAdi,
               null, 'odenmedi', null, null, null, null,
               senderName || 'Alış Faturası', new Date().toISOString().split('T')[0], companyId,
-              (kdvOrani === 1 ? kdvTutari : 0), (kdvOrani === 10 ? kdvTutari : 0), (kdvOrani === 20 ? kdvTutari : 0), oivTutari || 0
+              (kdvOrani === 1 ? kdvTutari : 0), (kdvOrani === 10 ? kdvTutari : 0), (kdvOrani === 20 ? kdvTutari : 0), oivTutari || 0,
+              cronSplit.otvTutari, cronSplit.konaklamaVergisi, cronSplit.vergiDetayJson
             ]
           });
           totalSynced++;
@@ -1697,6 +1719,7 @@ function parseElogoXmlTaxes(xmlText) {
   let kdvOrani = 0;
   let bestWeight = -1;
   let oivTutari = 0;
+  const specialTaxAcc = createSpecialTaxAccumulator();
   let kdv1 = 0;
   let kdv10 = 0;
   let kdv20 = 0;
@@ -1733,6 +1756,7 @@ function parseElogoXmlTaxes(xmlText) {
         }
       } else {
         oivTutari += amount;
+        specialTaxAcc.add(taxCat, sub, getText);
       }
     }
   }
@@ -1757,6 +1781,7 @@ function parseElogoXmlTaxes(xmlText) {
     kdv10: Math.round(kdv10 * 100) / 100,
     kdv20: Math.round(kdv20 * 100) / 100,
     oivTutari: Math.round(oivTutari * 100) / 100,
+    ...specialTaxAcc.result(oivTutari),
     payableAmount: Math.round(payableAmount * 100) / 100,
   };
 }
@@ -1911,6 +1936,9 @@ export async function recheckElogoInvoices(req, res) {
               kdv10: parsed.kdv10,
               kdv20: parsed.kdv20,
               oivTutari: parsed.oivTutari,
+              otvTutari: parsed.otvTutari,
+              konaklamaVergisi: parsed.konaklamaVergisi,
+              vergiDetayJson: parsed.vergiDetayJson,
             }
           });
         }
@@ -1945,7 +1973,9 @@ export async function applyRecheckAlisFaturalari(req, res) {
       if (!u.id) continue;
       await client.execute({
         sql: `UPDATE alis_faturalari
-              SET matrah = ?, kdv_orani = ?, kdv_tutari = ?, kdv1 = ?, kdv10 = ?, kdv20 = ?, oiv_tutari = ?
+              SET matrah = ?, kdv_orani = ?, kdv_tutari = ?, kdv1 = ?, kdv10 = ?, kdv20 = ?, oiv_tutari = ?,
+                  otv_tutari = COALESCE(?, otv_tutari), konaklama_vergisi = COALESCE(?, konaklama_vergisi),
+                  vergi_detay_json = COALESCE(?, vergi_detay_json)
               WHERE id = ? AND company_id = ?`,
         args: [
           Number(u.matrah) || 0,
@@ -1955,6 +1985,9 @@ export async function applyRecheckAlisFaturalari(req, res) {
           Number(u.kdv10) || 0,
           Number(u.kdv20) || 0,
           Number(u.oivTutari) || 0,
+          u.otvTutari !== undefined ? Number(u.otvTutari) || 0 : null,
+          u.konaklamaVergisi !== undefined ? Number(u.konaklamaVergisi) || 0 : null,
+          u.vergiDetayJson !== undefined ? u.vergiDetayJson : null,
           u.id,
           req.user.companyId
         ]

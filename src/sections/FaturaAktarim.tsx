@@ -670,7 +670,21 @@ export function FaturaAktarim() {
             }
 
             if (effectiveOiv > 0) {
-              satirListesi.push(createRow(settings?.oivKodu || '689.01', effectiveOiv, 0, aciklama + ' (ÖİV / Telsiz Ücreti KKEG)', '0'));
+              // ÖTV/BTV/TRT (maliyete giren) ve Konaklama/Damga/BSMV gider kısmı KKEG değildir → gider hesabına eklenir
+              const ekGiderVergi = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
+              const kkegVergi = Math.round((effectiveOiv - ekGiderVergi) * 100) / 100;
+              if (ekGiderVergi > 0) {
+                if (isAracGideri) {
+                  const ekPay = Math.round(ekGiderVergi * 0.70 * 100) / 100;
+                  satirListesi.push(createRow(gelirGiderKod, ekPay, 0, aciklama + ' (ÖTV / Ek Vergi %70 Gider)', '0'));
+                  satirListesi.push(createRow(settings?.aracGiderKkegKodu || '689.02', Math.round((ekGiderVergi - ekPay) * 100) / 100, 0, aciklama + ' (ÖTV / Ek Vergi %30 KKEG)', '0'));
+                } else {
+                  satirListesi.push(createRow(gelirGiderKod, ekGiderVergi, 0, aciklama + ' (ÖTV / BTV / Konaklama Vergisi)', '0'));
+                }
+              }
+              if (kkegVergi > 0) {
+                satirListesi.push(createRow(settings?.oivKodu || '689.01', kkegVergi, 0, aciklama + ' (ÖİV / Telsiz Ücreti KKEG)', '0'));
+              }
             }
 
             if (tevkifatTutar > 0) {
@@ -692,7 +706,12 @@ export function FaturaAktarim() {
             } else if (kdvTutar > 0) {
               satirListesi.push(createRow(kdvKodu, 0, kdvTutar, aciklama));
             }
-            if (effectiveOiv > 0) satirListesi.push(createRow(settings?.oivKodu || '689.01', 0, effectiveOiv, aciklama + ' (ÖİV İade)', '0'));
+            if (effectiveOiv > 0) {
+              const ekGiderVergiIade = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
+              const kkegVergiIade = Math.round((effectiveOiv - ekGiderVergiIade) * 100) / 100;
+              if (ekGiderVergiIade > 0) satirListesi.push(createRow(gelirGiderKod, 0, ekGiderVergiIade, aciklama + ' (ÖTV / Ek Vergi İade)', '0'));
+              if (kkegVergiIade > 0) satirListesi.push(createRow(settings?.oivKodu || '689.01', 0, kkegVergiIade, aciklama + ' (ÖİV İade)', '0'));
+            }
         }
     } else {
         if (!isIade) {

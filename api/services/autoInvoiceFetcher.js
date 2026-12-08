@@ -8,6 +8,7 @@ import { createFaturaClient } from '../fatura-client.js';
 import { gibSessionManager } from '../gibSessionManager.js';
 import { telegramBotService } from './telegramBot.js';
 import { stockSyncService } from './stockSyncService.js';
+import { createSpecialTaxAccumulator } from '../utils/ublTaxClassifier.js';
 
 class AutoInvoiceFetcherService {
   constructor() {
@@ -624,6 +625,7 @@ class AutoInvoiceFetcherService {
     let kdv20 = 0;
     let kdvTaxableAmount = 0;
     let kdvBucketCount = 0;
+    const specialTaxAcc = createSpecialTaxAccumulator();
 
     const taxTotal = inv['TaxTotal'];
     const taxTotalArray = Array.isArray(taxTotal) ? taxTotal : (taxTotal ? [taxTotal] : []);
@@ -672,8 +674,9 @@ class AutoInvoiceFetcherService {
             else if (percent === 18 || percent === 20) kdv20 += amount;
           }
         } else {
-          // ÖİV (4080), Konaklama Vergisi (0059), Telsiz (8001/8002), ÖTV (0071) vb.
+          // ÖİV (4080), Konaklama Vergisi (0059), Telsiz (8006/8007), ÖTV (0071) vb.
           oivTutari += amount;
+          specialTaxAcc.add(taxCat, sub, getText);
         }
       }
     }
@@ -689,6 +692,8 @@ class AutoInvoiceFetcherService {
         oivTutari = Math.round((oivTutari + fark) * 100) / 100;
       }
     }
+
+    const specialTaxSplit = specialTaxAcc.result(oivTutari);
 
     const lines = inv['InvoiceLine'];
     const lineArr = Array.isArray(lines) ? lines : (lines ? [lines] : []);
@@ -732,6 +737,9 @@ class AutoInvoiceFetcherService {
       kdvOrani,
       kdvTutari,
       oivTutari,
+      otvTutari: specialTaxSplit.otvTutari,
+      konaklamaVergisi: specialTaxSplit.konaklamaVergisi,
+      vergiDetayJson: specialTaxSplit.vergiDetayJson,
       kdv1,
       kdv10,
       kdv20,
@@ -922,8 +930,9 @@ class AutoInvoiceFetcherService {
          toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
          stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, 
-         aciklama, olusturma_tarihi, company_id, gib_uuid, kdv1, kdv10, kdv20, oiv_tutari) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', 0, '0', 0, ?, null, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         aciklama, olusturma_tarihi, company_id, gib_uuid, kdv1, kdv10, kdv20, oiv_tutari,
+         otv_tutari, konaklama_vergisi, vergi_detay_json) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', 0, '0', 0, ?, null, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
         data.faturaNo,
@@ -945,7 +954,10 @@ class AutoInvoiceFetcherService {
         kdv1Val,
         kdv10Val,
         kdv20Val,
-        oivVal
+        oivVal,
+        Number(data.otvTutari) || 0,
+        Number(data.konaklamaVergisi) || 0,
+        data.vergiDetayJson || null
       ]
     });
 

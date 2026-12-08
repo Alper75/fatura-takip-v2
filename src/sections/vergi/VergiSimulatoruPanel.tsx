@@ -157,7 +157,12 @@ export function VergiSimulatoruPanel({ selectedYil, selectedAy }: VergiSimulator
       const d = new Date(f.faturaTarihi);
       if (d.getFullYear() === selectedYil && d.getMonth() + 1 <= endMonth) {
         kumulatifAlisMatrah += Number(f.matrah) || 0;
-        kumulatifKkegOiv += Number(f.oivTutari) || 0;
+        {
+          // Yalnızca KKEG olan ek vergiler (ÖİV / Telsiz); ÖTV/BTV ve Konaklama/Damga gider kısmı hariç
+          const oiv = Number(f.oivTutari) || 0;
+          const gidereEk = Math.min(oiv, Math.max(0, Number(f.otvTutari) || 0) + Math.max(0, Number(f.konaklamaVergisi) || 0));
+          kumulatifKkegOiv += Math.max(0, oiv - gidereEk);
+        }
       }
     }
 

@@ -121,6 +121,11 @@ export interface AlisFatura {
   kdv10?: number;
   kdv20?: number;
   oivTutari?: number;
+  /** oivTutari içindeki maliyete eklenen ÖTV / BTV / TRT payı vb. (KKEG değil) */
+  otvTutari?: number;
+  /** oivTutari içindeki Konaklama / Damga / BSMV gibi gider yazılabilen vergiler (KKEG değil) */
+  konaklamaVergisi?: number;
+  vergiDetayJson?: string | null;
   muhasebeKodu?: string;
   karsiHesapKodu?: string;
   kdvHesapKodu?: string;
