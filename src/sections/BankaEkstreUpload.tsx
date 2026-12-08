@@ -380,7 +380,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
             c.includes('DETAY') ||
             c.includes('ISLEM ADI') ||
             c.includes('IZAHAT') ||
-            c.includes('HAREKET')
+            (c.includes('HAREKET') && !c.includes('TARIH') && !c.includes('TUTAR'))
         );
         amountIdx = row.findIndex(
           (c) =>
@@ -514,6 +514,87 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
       : null;
   };
 
+  // ESKİ (önceki sürümdeki) Excel okuma mantığı: başlıkta TARİH + AÇIKLAMA bulunan satırı alır,
+  // tarihi tanınamasa bile satırı atmaz, ISLEM TUTARI/TUTAR veya BORÇ/ALACAK sütunlarından tutarı okur.
+  const parseSheetLegacyRows = (
+    data: any[][]
+  ): Array<{ tarih: string; aciklama: string; tutar: number; tip: 'borc' | 'alacak' }> | null => {
+    let headerRowIdx = -1;
+    let dateIdx = -1;
+    let descIdx = -1;
+    let amountIdx = -1;
+    let debitIdx = -1;
+    let creditIdx = -1;
+
+    for (let i = 0; i < Math.min(data.length, 30); i++) {
+      const row = (data[i] || []).map((cell) => normalizeString(String(cell || '')));
+      if (row.some((c) => c.includes('TARIH')) && row.some((c) => c.includes('ACIKLAMA'))) {
+        headerRowIdx = i;
+        dateIdx = row.findIndex((c) => c.includes('TARIH'));
+        descIdx = row.findIndex((c) => c.includes('ACIKLAMA'));
+        amountIdx = row.findIndex((c) => c.includes('ISLEM TUTARI') || c === 'TUTAR');
+        debitIdx = row.findIndex((c) => c === 'BORC');
+        creditIdx = row.findIndex((c) => c === 'ALACAK');
+        break;
+      }
+    }
+
+    if (headerRowIdx === -1) return null;
+
+    const items: Array<{ tarih: string; aciklama: string; tutar: number; tip: 'borc' | 'alacak' }> = [];
+    for (let i = headerRowIdx + 1; i < data.length; i++) {
+      try {
+        const row = data[i];
+        if (!row || !row[dateIdx]) continue;
+
+        const rawDate = row[dateIdx];
+        let tarih = String(rawDate);
+        if (rawDate instanceof Date) {
+          tarih = rawDate.toISOString().split('T')[0];
+        } else if (typeof rawDate === 'number' && rawDate > 20000 && rawDate < 80000) {
+          // Biçimlendirilmemiş Excel seri tarih numarası
+          tarih = new Date(Math.round((rawDate - 25569) * 86400000)).toISOString().split('T')[0];
+        } else {
+          const datePart = tarih.trim().split(/\s+/)[0];
+          if (datePart.includes('/')) {
+            const parts = datePart.split('/');
+            if (parts.length === 3) {
+              const [day, month, year] = parts;
+              tarih = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+            }
+          } else if (datePart.includes('.')) {
+            const parts = datePart.split('.');
+            if (parts.length === 3) {
+              const [day, month, year] = parts;
+              tarih = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+            }
+          }
+        }
+
+        const desc = String(row[descIdx] || '');
+        let amount = 0;
+        let tip: 'borc' | 'alacak' = 'alacak';
+
+        if (amountIdx !== -1) {
+          const val = parseTurkishNumber(row[amountIdx]);
+          amount = Math.abs(val);
+          tip = val < 0 ? 'borc' : 'alacak';
+        } else if (debitIdx !== -1 && creditIdx !== -1) {
+          const borc = parseTurkishNumber(row[debitIdx]);
+          const alacak = parseTurkishNumber(row[creditIdx]);
+          amount = borc > 0 ? borc : alacak;
+          tip = borc > 0 ? 'borc' : 'alacak';
+        }
+
+        if (!amount || isNaN(amount)) continue;
+        items.push({ tarih, aciklama: desc, tutar: amount, tip });
+      } catch (rowErr) {
+        console.error('Satır işleme hatası:', rowErr);
+      }
+    }
+    return items.length > 0 ? items : null;
+  };
+
   const tryLocalExcelOrCsvParse = async (
     file: File,
     isCsvOrTxt: boolean
@@ -531,10 +612,20 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
       const ws = wb.Sheets[wb.SheetNames[0]];
       if (!ws) return null;
       const data = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
-      return parseSheetMatrixRows(data);
+      return parseSheetLegacyRows(data) || parseSheetMatrixRows(data);
     }
 
     const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
+
+    // 1) Önce eski (çalışan) yöntem: ilk sayfa, TARİH + AÇIKLAMA başlıklı standart okuma
+    const firstWs = wb.Sheets[wb.SheetNames[0]];
+    if (firstWs) {
+      const firstData = XLSX.utils.sheet_to_json(firstWs, { header: 1 }) as any[][];
+      const legacyRows = parseSheetLegacyRows(firstData);
+      if (legacyRows && legacyRows.length > 0) return legacyRows;
+    }
+
+    // 2) Eski yöntem bulamazsa genişletilmiş başlık tanıma ile tüm sayfaları dene
     const allParsed: Array<{ tarih: string; aciklama: string; tutar: number; tip: 'borc' | 'alacak' }> = [];
     for (const sheetName of wb.SheetNames) {
       const ws = wb.Sheets[sheetName];
