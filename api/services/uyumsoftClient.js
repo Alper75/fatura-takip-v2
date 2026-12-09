@@ -276,6 +276,61 @@ export class UyumsoftClient {
     }
   }
 
+  /**
+   * Uyumsoft BasicIntegration üzerinden gelen/giden e-Fatura veya e-Arşiv UBL XML / ZIP verisini çeker.
+   * opType = 2 (Gelen / Inbox), opType = 1 (Giden / Outbox)
+   */
+  async getDocumentData(uuid, opType = 2) {
+    await this.init();
+    const args = { invoiceId: uuid };
+    const methodOrder =
+      opType === 1
+        ? ['GetOutboxInvoiceDataAsync', 'GetOutboxInvoiceAsync', 'GetEArchiveInvoiceDataAsync', 'GetInboxInvoiceDataAsync', 'GetInboxInvoiceAsync']
+        : ['GetInboxInvoiceDataAsync', 'GetInboxInvoiceAsync', 'GetOutboxInvoiceDataAsync', 'GetOutboxInvoiceAsync', 'GetEArchiveInvoiceDataAsync'];
+
+    let lastError = 'Fatura XML verisi alınamadı';
+    for (const methodName of methodOrder) {
+      if (typeof this.client?.[methodName] !== 'function') continue;
+      try {
+        const [result] = await this.client[methodName](args);
+        const resKey = methodName.replace(/Async$/, 'Result');
+        const resNode = result?.[resKey];
+        if (resNode?.IsSucceded === false) {
+          if (resNode.Message) lastError = resNode.Message;
+          continue;
+        }
+        const val = resNode?.Value;
+        const rawData =
+          val?.Data ??
+          val?.BinaryData ??
+          val?.Xml ??
+          val?.InnerXml ??
+          (typeof val === 'string' ? val : null);
+
+        if (rawData) {
+          const base64Val =
+            typeof rawData === 'string' && rawData.trim().startsWith('<')
+              ? Buffer.from(rawData, 'utf8').toString('base64')
+              : String(rawData);
+          return {
+            success: true,
+            data: {
+              document: {
+                binaryData: {
+                  Value: base64Val
+                }
+              }
+            }
+          };
+        }
+      } catch (err) {
+        lastError = this._extractFaultMessage(err);
+      }
+    }
+
+    return { success: false, message: lastError };
+  }
+
   async getVoucherData(uuid) {
     await this.init();
     try {

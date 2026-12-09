@@ -21,7 +21,7 @@ steps:
       - '--platform'
       - 'managed'
       - '--allow-unauthenticated'
-      - '--set-env-vars'
+      - '--update-env-vars'
       - 'TURSO_URL=libsql://fatura-alper75.aws-eu-west-1.turso.io,PORT=8080'
 
 images:

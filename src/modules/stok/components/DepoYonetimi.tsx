@@ -70,7 +70,7 @@ export const DepoYonetimi: React.FC = () => {
       const miktar = hareketler
         .filter(h => !h.iptal && h.urunId === u.id && h.depoId === selectedDepoId)
         .reduce((total, h) => {
-          const isGiris = h.tip === 'GIRIS' || h.tip === 'TRANSFER_GIRIS';
+          const isGiris = h.tip === 'GIRIS' || h.tip === 'DEVIR' || h.tip === 'TRANSFER_GIRIS' || h.tip === 'SAYIM_GIRIS';
           return isGiris ? total + h.miktar : total - h.miktar;
         }, 0);
       

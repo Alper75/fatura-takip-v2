@@ -8,24 +8,48 @@ import { n } from '../utils/shared.js';
 
 const router = express.Router();
 
+async function attachChildItems(rows, childTable, fkCol) {
+  if (!rows || rows.length === 0) return [];
+  const ids = rows.map(r => r.id).filter(id => id !== undefined && id !== null);
+  const itemsByParent = new Map();
+  const CHUNK = 150;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const slice = ids.slice(i, i + CHUNK);
+    const ph = slice.map(() => '?').join(',');
+    const childRs = await client.execute({
+      sql: `SELECT * FROM ${childTable} WHERE ${fkCol} IN (${ph}) ORDER BY id ASC`,
+      args: slice
+    });
+    for (const c of childRs.rows || []) {
+      const key = String(c[fkCol]);
+      if (!itemsByParent.has(key)) itemsByParent.set(key, []);
+      itemsByParent.get(key).push(c);
+    }
+  }
+  return rows.map(r => ({ ...r, kalemler: itemsByParent.get(String(r.id)) || [] }));
+}
+
+async function generateNextDocNo(table, col, prefix, companyId) {
+  const rs = await client.execute({
+    sql: `SELECT ${col} as doc_no FROM ${table} WHERE company_id = ? AND ${col} LIKE ?`,
+    args: [companyId, `${prefix}%`]
+  });
+  let maxSeq = 0;
+  for (const r of rs.rows || []) {
+    const raw = String(r.doc_no || '').slice(prefix.length);
+    const num = parseInt(raw, 10);
+    if (Number.isFinite(num) && num > maxSeq) maxSeq = num;
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
 router.get('/api/teklifler', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM teklifler WHERE company_id = ? ORDER BY created_at DESC',
       args: [req.user.companyId]
     });
-    const teklifler = rs.rows;
-    
-    // Her teklif için kalemleri de getir
-    const data = [];
-    for (const t of teklifler) {
-      const kalemlerRs = await client.execute({
-        sql: 'SELECT * FROM teklif_kalemleri WHERE teklif_id = ?',
-        args: [t.id]
-      });
-      data.push({ ...t, kalemler: kalemlerRs.rows });
-    }
-    
+    const data = await attachChildItems(rs.rows || [], 'teklif_kalemleri', 'teklif_id');
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -33,38 +57,34 @@ router.get('/api/teklifler', authMiddleware, async (req, res) => {
 router.post('/api/teklifler', authMiddleware, async (req, res) => {
   const { tarih, vade_tarihi, cari_id, musteri_adi, musteri_vkn, musteri_vergi_dairesi, musteri_adres, musteri_eposta, musteri_telefon, notlar, kalemler } = req.body;
   const companyId = req.user.companyId;
+  const safeKalemler = Array.isArray(kalemler) ? kalemler : [];
 
   try {
-    // 1. Otomatik No Üret: TK-YYYY-XXXX
+    // 1. Otomatik No Üret: TK-YYYY-XXXX (silinen kayıtlardan etkilenmemesi için MAX sıra no kullanır)
     const year = new Date().getFullYear();
-    const countRs = await client.execute({
-      sql: "SELECT COUNT(*) as count FROM teklifler WHERE company_id = ? AND teklif_no LIKE ?",
-      args: [companyId, `TK-${year}-%`]
-    });
-    const nextNum = (Number(countRs.rows[0].count) + 1).toString().padStart(4, '0');
-    const teklifNo = `TK-${year}-${nextNum}`;
-    
+    const teklifNo = await generateNextDocNo('teklifler', 'teklif_no', `TK-${year}-`, companyId);
+
     // 2. Onay Token Üret
     const token = crypto.randomBytes(32).toString('hex');
-    const totalTutar = kalemler.reduce((sum, k) => sum + (Number(k.toplam_tutar) || 0), 0);
+    const totalTutar = safeKalemler.reduce((sum, k) => sum + (Number(k.toplam_tutar) || 0), 0);
 
     const result = await client.execute({
       sql: `INSERT INTO teklifler (teklif_no, tarih, vade_tarihi, cari_id, musteri_adi, musteri_vkn, musteri_vergi_dairesi, musteri_adres, musteri_eposta, musteri_telefon, toplam_tutar, durum, notlar, onay_token, company_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [teklifNo, n(tarih), n(vade_tarihi), n(cari_id), n(musteri_adi), n(musteri_vkn), n(musteri_vergi_dairesi), n(musteri_adres), n(musteri_eposta), n(musteri_telefon), totalTutar, 'Bekliyor', n(notlar), token, companyId]
+      args: [teklifNo, n(tarih) || new Date().toISOString().split('T')[0], n(vade_tarihi), n(cari_id), n(musteri_adi), n(musteri_vkn), n(musteri_vergi_dairesi), n(musteri_adres), n(musteri_eposta), n(musteri_telefon), totalTutar, 'Bekliyor', n(notlar), token, companyId]
     });
-    
-    const teklifId = result.lastInsertRowid;
+
+    const teklifId = Number(result.lastInsertRowid);
 
     // 3. Kalemleri Ekle
-    if (kalemler && kalemler.length > 0) {
-      const stmts = kalemler.map(k => ({
+    if (safeKalemler.length > 0) {
+      const stmts = safeKalemler.map(k => ({
         sql: `INSERT INTO teklif_kalemleri (teklif_id, urun_id, urun_adi, miktar, birim, birim_fiyat, iskonto_orani, iskonto_tutari, kdv_orani, toplam_tutar)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
-           teklifId, n(k.urun_id), n(k.urun_adi), n(k.miktar), n(k.birim) || 'Adet', 
-           n(k.birim_fiyat), n(k.iskonto_orani) || 0, n(k.iskonto_tutari) || 0, 
-           n(k.kdv_orani), n(k.toplam_tutar)
+           teklifId, n(k.urun_id), n(k.urun_adi), n(k.miktar), n(k.birim) || 'Adet',
+           n(k.birim_fiyat), n(k.iskonto_orani) || 0, n(k.iskonto_tutari) || 0,
+           k.kdv_orani !== undefined && k.kdv_orani !== null ? Number(k.kdv_orani) : 20, n(k.toplam_tutar)
         ]
       }));
       await client.batch(stmts, "write");
@@ -88,10 +108,16 @@ router.put('/api/teklifler/:id', authMiddleware, async (req, res) => {
 
 router.delete('/api/teklifler/:id', authMiddleware, async (req, res) => {
   try {
-    await client.execute({
-      sql: 'DELETE FROM teklifler WHERE id = ? AND company_id = ?',
+    const checkRs = await client.execute({
+      sql: 'SELECT id FROM teklifler WHERE id = ? AND company_id = ?',
       args: [req.params.id, req.user.companyId]
     });
+    if (checkRs.rows.length > 0) {
+      await client.batch([
+        { sql: 'DELETE FROM teklif_kalemleri WHERE teklif_id = ?', args: [req.params.id] },
+        { sql: 'DELETE FROM teklifler WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }
+      ], 'write');
+    }
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -124,7 +150,6 @@ router.get('/api/public/teklif/:token', async (req, res) => {
 router.post('/api/public/teklif/:token/approve', async (req, res) => {
   const { token } = req.params;
   try {
-    // 1. Teklifi Bul
     const rsT = await client.execute({
       sql: 'SELECT * FROM teklifler WHERE onay_token = ?',
       args: [token]
@@ -133,14 +158,18 @@ router.post('/api/public/teklif/:token/approve', async (req, res) => {
     if (!t) return res.status(404).json({ success: false, message: 'Teklif bulunamadı.' });
     if (t.durum !== 'Bekliyor') return res.status(400).json({ success: false, message: 'Bu teklif zaten işlem görmüş.' });
 
-    // 2. Sipariş No Üret: S-YYYY-XXXX
-    const year = new Date().getFullYear();
-    const countRs = await client.execute({
-      sql: "SELECT COUNT(*) as count FROM siparisler WHERE company_id = ? AND siparis_no LIKE ?",
-      args: [t.company_id, `S-${year}-%`]
+    // Atomik durum kilidi (aynı anda çift tıklamada 2 sipariş oluşmasını engeller)
+    const claimRs = await client.execute({
+      sql: "UPDATE teklifler SET durum = 'Onaylandı (Siparişe Dönüştü)' WHERE id = ? AND durum = 'Bekliyor'",
+      args: [t.id]
     });
-    const nextNum = (Number(countRs.rows[0].count) + 1).toString().padStart(4, '0');
-    const siparisNo = `S-${year}-${nextNum}`;
+    if (!claimRs.rowsAffected) {
+      return res.status(400).json({ success: false, message: 'Bu teklif zaten işlem görmüş.' });
+    }
+
+    // 2. Sipariş No Üret: S-YYYY-XXXX (MAX sıra numarası üzerinden)
+    const year = new Date().getFullYear();
+    const siparisNo = await generateNextDocNo('siparisler', 'siparis_no', `S-${year}-`, t.company_id);
 
     // 3. Sipariş Oluştur
     const resS = await client.execute({
@@ -148,47 +177,76 @@ router.post('/api/public/teklif/:token/approve', async (req, res) => {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [siparisNo, t.id, new Date().toISOString().split('T')[0], n(t.cari_id), n(t.musteri_adi), t.toplam_tutar, 'Bekliyor', t.company_id]
     });
-    const siparisId = resS.lastInsertRowid;
+    const siparisId = Number(resS.lastInsertRowid);
 
-    // 4. Sipariş Kalemlerini Aktar
+    // 4. Sipariş Kalemlerini İskonto Bilgileriyle Birlikte Aktar
     const kalemlerRs = await client.execute({
       sql: 'SELECT * FROM teklif_kalemleri WHERE teklif_id = ?',
       args: [t.id]
     });
-    
-    const sipStmts = kalemlerRs.rows.map(k => ({
-      sql: `INSERT INTO siparis_kalemleri (siparis_id, urun_id, urun_adi, miktar, birim, birim_fiyat, kdv_orani, toplam_tutar)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [siparisId, n(k.urun_id), n(k.urun_adi), n(k.miktar), n(k.birim), n(k.birim_fiyat), n(k.kdv_orani), n(k.toplam_tutar)]
-    }));
-    await client.batch(sipStmts, "write");
 
-    // 5. Teklif Durumunu Güncelle
-    await client.execute({
-      sql: "UPDATE teklifler SET durum = 'Onaylandı (Siparişe Dönüştü)' WHERE id = ?",
-      args: [t.id]
-    });
+    const sipStmts = (kalemlerRs.rows || []).map(k => ({
+      sql: `INSERT INTO siparis_kalemleri (siparis_id, urun_id, urun_adi, miktar, birim, birim_fiyat, iskonto_orani, iskonto_tutari, kdv_orani, toplam_tutar)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        siparisId,
+        n(k.urun_id),
+        n(k.urun_adi),
+        n(k.miktar),
+        n(k.birim) || 'Adet',
+        n(k.birim_fiyat),
+        Number(k.iskonto_orani) || 0,
+        Number(k.iskonto_tutari) || 0,
+        k.kdv_orani !== undefined && k.kdv_orani !== null ? Number(k.kdv_orani) : 20,
+        n(k.toplam_tutar)
+      ]
+    }));
+    if (sipStmts.length > 0) {
+      await client.batch(sipStmts, "write");
+    }
 
     res.json({ success: true, siparis_no: siparisNo });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+router.post('/api/public/teklif/:token/reject', async (req, res) => {
+  const { token } = req.params;
+  const { reason } = req.body || {};
+  try {
+    const rsT = await client.execute({
+      sql: 'SELECT id, durum, notlar FROM teklifler WHERE onay_token = ?',
+      args: [token]
+    });
+    const t = rsT.rows[0];
+    if (!t) return res.status(404).json({ success: false, message: 'Teklif bulunamadı.' });
+    if (t.durum !== 'Bekliyor') return res.status(400).json({ success: false, message: 'Bu teklif zaten işlem görmüş.' });
+
+    const updatedNotes = reason
+      ? `${t.notlar ? t.notlar + '\n' : ''}[Müşteri Red Notu]: ${String(reason).trim()}`
+      : t.notlar;
+
+    await client.execute({
+      sql: "UPDATE teklifler SET durum = 'Reddedildi', notlar = ? WHERE id = ? AND durum = 'Bekliyor'",
+      args: [updatedNotes, t.id]
+    });
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
 });
 
 // --- ORDERS (SIPARISLER) ---
 router.get('/api/siparisler', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
-      sql: 'SELECT * FROM siparisler WHERE company_id = ? ORDER BY created_at DESC',
+      sql: `SELECT s.*, t.musteri_vkn, t.musteri_vergi_dairesi, t.musteri_adres, t.notlar
+            FROM siparisler s
+            LEFT JOIN teklifler t ON s.teklif_id = t.id
+            WHERE s.company_id = ?
+            ORDER BY s.created_at DESC`,
       args: [req.user.companyId]
     });
-    const siparisler = rs.rows;
-    const data = [];
-    for (const s of siparisler) {
-      const kalemlerRs = await client.execute({
-        sql: 'SELECT * FROM siparis_kalemleri WHERE siparis_id = ?',
-        args: [s.id]
-      });
-      data.push({ ...s, kalemler: kalemlerRs.rows });
-    }
+    const data = await attachChildItems(rs.rows || [], 'siparis_kalemleri', 'siparis_id');
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -207,10 +265,16 @@ router.put('/api/siparisler/:id', authMiddleware, async (req, res) => {
 
 router.delete('/api/siparisler/:id', authMiddleware, async (req, res) => {
   try {
-    await client.execute({
-      sql: 'DELETE FROM siparisler WHERE id = ? AND company_id = ?',
+    const checkRs = await client.execute({
+      sql: 'SELECT id FROM siparisler WHERE id = ? AND company_id = ?',
       args: [req.params.id, req.user.companyId]
     });
+    if (checkRs.rows.length > 0) {
+      await client.batch([
+        { sql: 'DELETE FROM siparis_kalemleri WHERE siparis_id = ?', args: [req.params.id] },
+        { sql: 'DELETE FROM siparisler WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }
+      ], 'write');
+    }
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -257,8 +321,8 @@ router.post('/api/teklifler/:id/send-email', authMiddleware, async (req, res) =>
       from: config.smtp_user,
       to,
       subject,
-      text: message, // Sadece metin gönderimi (Veya gelişmiş HTML yapabiliriz)
-      html: message.replace(/\\n/g, '<br/>') // Frontend'den gelen alt satırları <br> yaparız
+      text: message,
+      html: String(message || '').replace(/\r?\n/g, '<br/>')
     };
 
     const info = await transporter.sendMail(mailOptions);

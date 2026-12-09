@@ -44,15 +44,15 @@ export function KurFarkiHesapModal({
     setIsFetchingTcmb(true);
     try {
       const today = new Date().toISOString().split('T')[0];
-      const [usdRes, eurRes, gbpRes] = await Promise.all([
-        apiFetch(`/api/tcmb-kur?tarih=${today}&doviz=USD`).catch(() => null),
-        apiFetch(`/api/tcmb-kur?tarih=${today}&doviz=EUR`).catch(() => null),
-        apiFetch(`/api/tcmb-kur?tarih=${today}&doviz=GBP`).catch(() => null),
-      ]);
+      const res = await apiFetch(`/api/kur?date=${today}`);
+      const rates = res?.rates || res;
+      if (!rates || (!rates.USD && !rates.EUR)) {
+        throw new Error('Kur verisi alınamadı');
+      }
       setGlobalRates((prev) => ({
-        USD: Number(usdRes?.kur) || prev.USD,
-        EUR: Number(eurRes?.kur) || prev.EUR,
-        GBP: Number(gbpRes?.kur) || prev.GBP,
+        USD: Number(rates?.USD?.ForexSelling || rates?.USD?.ForexBuying || rates?.USD) || prev.USD,
+        EUR: Number(rates?.EUR?.ForexSelling || rates?.EUR?.ForexBuying || rates?.EUR) || prev.EUR,
+        GBP: Number(rates?.GBP?.ForexSelling || rates?.GBP?.ForexBuying || rates?.GBP) || prev.GBP,
       }));
       toast.success('Güncel TCMB döviz kurları çekildi.');
     } catch {

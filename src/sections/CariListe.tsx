@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -28,9 +28,19 @@ import { cn } from '@/lib/utils';
 import { CariExcelAktarDrawer } from './CariExcelAktarDrawer';
 import { FilterBar } from '@/components/FilterBar';
 import type { FilterValues } from '@/components/FilterBar';
+import type { CariBakiyeOzet } from '@/types';
+
+const ZERO_BAKIYE: CariBakiyeOzet = {
+  toplamBorc: 0,
+  toplamAlacak: 0,
+  tahsilEdilen: 0,
+  odenen: 0,
+  guncelBakiye: 0,
+  bakiyeDurumu: 'kapali',
+};
 
 export function CariListe() {
-  const { cariler, deleteCari, openCariDrawer, openCariEkstreDrawer, hesaplaCariBakiye, fetchCariler } = useApp();
+  const { cariler, cariHareketler, deleteCari, openCariDrawer, openCariEkstreDrawer } = useApp();
   const [cariToDelete, setCariToDelete] = useState<string | null>(null);
   const [isExcelDrawerOpen, setIsExcelDrawerOpen] = useState(false);
   const [filterValues, setFilterValues] = useState<FilterValues>({
@@ -42,20 +52,74 @@ export function CariListe() {
     status: 'all',
   });
 
-  const filteredCariler = cariler.filter((cari) => {
+  // Tek geçişte O(H) tüm cari bakiyelerini hesapla (O(C * H) tablo yavaşlığını ortadan kaldırır)
+  const bakiyeByCariId = useMemo(() => {
+    const acc = new Map<string, { borc: number; alacak: number; tahsil: number; odenen: number }>();
+    for (const h of cariHareketler) {
+      if (!h.cariId) continue;
+      let rec = acc.get(h.cariId);
+      if (!rec) {
+        rec = { borc: 0, alacak: 0, tahsil: 0, odenen: 0 };
+        acc.set(h.cariId, rec);
+      }
+      const val = Math.abs(Number(h.tutar) || 0);
+      if (h.islemTuru === 'satis_faturasi' || h.islemTuru === 'alis_iade') {
+        rec.borc += val;
+      } else if (h.islemTuru === 'alis_faturasi' || h.islemTuru === 'satis_iade') {
+        rec.alacak += val;
+      } else if (['tahsilat', 'cek_senet_alinan', 'diger_gelir'].includes(h.islemTuru)) {
+        rec.tahsil += val;
+      } else if ([
+        'odeme', 'cek_senet_verilen', 'genel_gider', 'banka_masrafi', 'vergi_kdv',
+        'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi',
+        'ssk_odemesi', 'kredi_karti_odemesi'
+      ].includes(h.islemTuru)) {
+        rec.odenen += val;
+      } else if (h.islemTuru === 'transfer') {
+        if (h.aciklama && h.aciklama.toUpperCase().includes('GELEN')) rec.tahsil += val;
+        else rec.odenen += val;
+      }
+    }
+
+    const out = new Map<string, CariBakiyeOzet>();
+    for (const [cId, r] of acc.entries()) {
+      const net = (r.borc - r.tahsil) - (r.alacak - r.odenen);
+      const bakiyeDurumu: 'borclu' | 'alacakli' | 'kapali' = net > 0.004 ? 'borclu' : net < -0.004 ? 'alacakli' : 'kapali';
+      out.set(cId, {
+        toplamBorc: r.borc,
+        toplamAlacak: r.alacak,
+        tahsilEdilen: r.tahsil,
+        odenen: r.odenen,
+        guncelBakiye: bakiyeDurumu === 'kapali' ? 0 : Math.abs(net),
+        bakiyeDurumu,
+      });
+    }
+    return out;
+  }, [cariHareketler]);
+
+  const filteredCariler = useMemo(() => {
     const searchLower = filterValues.search.toLowerCase();
-    const matchesSearch = 
-      String(cari.unvan || '').toLowerCase().includes(searchLower) ||
-      String(cari.vknTckn || '').toLowerCase().includes(searchLower) ||
-      String(cari.adres || '').toLowerCase().includes(searchLower);
+    const minVal = filterValues.minAmount ? parseFloat(filterValues.minAmount) : null;
+    const maxVal = filterValues.maxAmount ? parseFloat(filterValues.maxAmount) : null;
 
-    const matchesType = filterValues.status === 'all' || cari.tip === filterValues.status;
+    return cariler.filter((cari) => {
+      const matchesSearch =
+        String(cari.unvan || '').toLowerCase().includes(searchLower) ||
+        String(cari.vknTckn || '').toLowerCase().includes(searchLower) ||
+        String(cari.adres || '').toLowerCase().includes(searchLower);
 
-    const matchesDate = (!filterValues.startDate || (cari.olusturmaTarihi && cari.olusturmaTarihi >= filterValues.startDate)) &&
-                        (!filterValues.endDate || (cari.olusturmaTarihi && cari.olusturmaTarihi <= filterValues.endDate));
+      const matchesType = filterValues.status === 'all' || cari.tip === filterValues.status;
 
-    return matchesSearch && matchesType && matchesDate;
-  });
+      const matchesDate = (!filterValues.startDate || (cari.olusturmaTarihi && cari.olusturmaTarihi >= filterValues.startDate)) &&
+                          (!filterValues.endDate || (cari.olusturmaTarihi && cari.olusturmaTarihi <= filterValues.endDate));
+
+      const bakiye = bakiyeByCariId.get(cari.id)?.guncelBakiye || 0;
+      const matchesMin = minVal === null || isNaN(minVal) || bakiye >= minVal;
+      const matchesMax = maxVal === null || isNaN(maxVal) || bakiye <= maxVal;
+
+      return matchesSearch && matchesType && matchesDate && matchesMin && matchesMax;
+    });
+  }, [cariler, filterValues, bakiyeByCariId]);
 
   const handleDelete = (id: string) => {
     deleteCari(id);
@@ -190,7 +254,7 @@ export function CariListe() {
                       </TableCell>
                       <TableCell className="text-slate-500 text-sm font-medium">
                         {(() => {
-                          const bakiyeOzeti = hesaplaCariBakiye(cari.id);
+                          const bakiyeOzeti = bakiyeByCariId.get(cari.id) || ZERO_BAKIYE;
                           const { bakiyeDurumu, guncelBakiye } = bakiyeOzeti;
                           if (guncelBakiye === 0) return <span className="text-slate-400 font-semibold tracking-wide">0,00 ₺</span>;
                           return (

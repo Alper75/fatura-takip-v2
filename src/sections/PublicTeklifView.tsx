@@ -46,13 +46,36 @@ export function PublicTeklifView({ token }: { token: string }) {
     const res = await approvePublicTeklif(token);
     if (res.success) {
       toast.success('Teklif başarıyla onaylandı ve siparişe dönüştürüldü!');
-      // Reload to show status change
       const resNew = await fetchPublicTeklif(token);
-      if (resNew.success) setData(resNew.data);
+      if (resNew.success) setData(resNew);
     } else {
       toast.error(res.message || 'Onaylanırken bir hata oluştu.');
     }
     setApproving(false);
+  };
+
+  const handleReject = async () => {
+    if (!window.confirm('Bu teklifi reddetmek istediğinizden emin misiniz?')) return;
+    setApproving(true);
+    try {
+      const response = await fetch(`/api/public/teklif/${token}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const res = await response.json();
+      if (res.success) {
+        toast.info('Teklif reddedildi olarak işaretlendi.');
+        const resNew = await fetchPublicTeklif(token);
+        if (resNew.success) setData(resNew);
+      } else {
+        toast.error(res.message || 'İşlem sırasında bir hata oluştu.');
+      }
+    } catch {
+      toast.error('Sunucuya bağlanılamadı.');
+    } finally {
+      setApproving(false);
+    }
   };
 
   const formatCurrency = (val: number) => {
@@ -304,6 +327,7 @@ export function PublicTeklifView({ token }: { token: string }) {
                 <Button 
                   variant="ghost" 
                   className="flex-1 md:flex-none text-red-500 hover:text-red-700 hover:bg-red-50"
+                  onClick={handleReject}
                   disabled={approving}
                 >
                   Teklifi Reddet

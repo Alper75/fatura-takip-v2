@@ -1,9 +1,15 @@
 node_modules
 api/node_modules
+server/node_modules
 dist
 .git
 .gitignore
 scratch
+deneme eklenti
+api/uploads
+api/.gib_session_cache.json
+api/.dijital_gib_token_cache.json
 *.db
 *.sqlite
-.env.local
+.env
+.env.*

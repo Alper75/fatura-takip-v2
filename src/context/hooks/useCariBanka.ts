@@ -53,9 +53,43 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
   }, []);
 
   // ==================== CARİ HAREKET CRUD ====================
+  const calcBankMovementDelta = (
+    item: Pick<CariHareket, 'islemTuru' | 'tutar' | 'dovizTuru' | 'dovizTutar' | 'aciklama'>,
+    bankCurrency?: string
+  ) => {
+    const artisTurleri: IslemTuru[] = ['tahsilat', 'satis_faturasi', 'alis_iade', 'cek_senet_alinan', 'diger_gelir'];
+    const azalisTurleri: IslemTuru[] = [
+      'odeme', 'alis_faturasi', 'satis_iade', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici',
+      'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi',
+      'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'
+    ];
+    const effectiveCurr = bankCurrency || item.dovizTuru || 'TRY';
+    const isForeign = effectiveCurr !== 'TRY' && Number(item.dovizTutar) > 0;
+    const amount = Math.abs(Number(isForeign ? item.dovizTutar : item.tutar) || 0);
+    if (amount <= 0) return 0;
+    if (artisTurleri.includes(item.islemTuru)) return amount;
+    if (azalisTurleri.includes(item.islemTuru)) return -amount;
+    if (item.islemTuru === 'transfer') {
+      return item.aciklama && item.aciklama.toUpperCase().includes('GELEN') ? amount : -amount;
+    }
+    return 0;
+  };
+
+  const fetchBankaHesaplari = useCallback(async () => {
+    if (!isAuthenticated) return;
+    try {
+      const res = await apiFetch('/api/banka-hesaplari');
+      if (res?.success) setBankaHesaplari(res.data || []);
+    } catch (e) {
+      console.error('fetchBankaHesaplari error:', e);
+    }
+  }, [isAuthenticated]);
+
   const addCariHareket = useCallback(async (data: Omit<CariHareket, 'id' | 'olusturmaTarihi'>) => {
+    const cleanBankaId = data.bankaId && data.bankaId !== 'nakit' ? data.bankaId : null;
     const yeniHareket: CariHareket = {
       ...data,
+      bankaId: cleanBankaId,
       id: 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
       olusturmaTarihi: new Date().toISOString().split('T')[0]
     };
@@ -63,56 +97,12 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     try { await apiFetch('/api/cari-hareketler', { method: 'POST', body: JSON.stringify(yeniHareket) }); }
     catch (e) { console.error('Cari hareket eklenemedi:', e); }
 
-    // Banka bakiyesini güncelle
-    if (data.bankaId) {
+    if (cleanBankaId) {
       setBankaHesaplari(prev => prev.map(b => {
-        if (b.id === data.bankaId) {
-          // ARTALACAKLAR (+)
-          const ArtisTurleri: IslemTuru[] = [
-            'tahsilat', 
-            'satis_faturasi', 
-            'cek_senet_alinan',
-            'diger_gelir'
-          ];
-          
-          // AZALACAKLAR (-)
-          const AzalisTurleri: IslemTuru[] = [
-            'odeme', 
-            'alis_faturasi', 
-            'vergi_kdv', 
-            'vergi_muhtasar', 
-            'vergi_gecici', 
-            'vergi_damga', 
-            'maas_odemesi', 
-            'kira_odemesi', 
-            'banka_masrafi', 
-            'ssk_odemesi', 
-            'genel_gider', 
-            'kredi_karti_odemesi',
-            'cek_senet_verilen'
-          ];
-
-          // Transfer Özel Durumu: CariHareket metninde "GELEN" veya "GİDEN" araması?
-          // Şimdilik transfer'i data içinde ek bir flag olarak düşünelim veya açıklamaya bakalım.
-          // Basitçe: Eğer tutar pozitifse artış, negatifse azalış desek daha mı iyi?
-          // Ama addCariHareket tutarı mutlak değer bekliyor genelde.
-          
-          let degisim = 0;
-          const amount = data.dovizTutar ? data.dovizTutar : data.tutar;
-          if (ArtisTurleri.includes(data.islemTuru)) {
-            degisim = amount;
-          } else if (AzalisTurleri.includes(data.islemTuru)) {
-            degisim = -amount;
-          } else if (data.islemTuru === 'transfer') {
-              if (data.aciklama && data.aciklama.toUpperCase().includes('GELEN')) degisim = amount;
-              else degisim = -amount;
-          }
-
+        if (b.id === cleanBankaId) {
+          const degisim = calcBankMovementDelta(yeniHareket, b.dovizTuru);
           if (degisim !== 0) {
-            return { 
-              ...b, 
-              guncelBakiye: Number(( (Number(b.guncelBakiye) || 0) + degisim).toFixed(2)) 
-            };
+            return { ...b, guncelBakiye: Number(((Number(b.guncelBakiye) || 0) + degisim).toFixed(2)) };
           }
         }
         return b;
@@ -120,98 +110,108 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     }
   }, []);
 
-  const updateCariHareket = useCallback(async (id: string, data: Partial<CariHareket>) => {
-    setCariHareketler(prev => {
-      const eski = prev.find(h => h.id === id);
-      if (!eski) return prev;
-
-      // Banka bakiye düzeltmesi
-      const ArtisTurleri: IslemTuru[] = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-      const AzalisTurleri: IslemTuru[] = [
-        'odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 
-        'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 
-        'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'
-      ];
-
-      setBankaHesaplari(bankalar => bankalar.map(b => {
-        let bakiye = b.guncelBakiye;
-        
-        // Eskinin etkisini geri al
-        if (b.id === eski.bankaId) {
-          let degisim = 0;
-          const amount = eski.dovizTutar ? eski.dovizTutar : eski.tutar;
-          if (ArtisTurleri.includes(eski.islemTuru)) degisim = -amount;
-          else if (AzalisTurleri.includes(eski.islemTuru)) degisim = amount;
-          else if (eski.islemTuru === 'transfer') {
-            if (eski.aciklama && eski.aciklama.toUpperCase().includes('GELEN')) degisim = -amount;
-            else degisim = amount;
-          }
-          bakiye += degisim;
-        }
-
-        // Yeninin etkisini uygula
-        const yeniTutar = data.tutar !== undefined ? data.tutar : eski.tutar;
-        const yeniTur = data.islemTuru !== undefined ? data.islemTuru : eski.islemTuru;
-        const yeniAciklama = data.aciklama !== undefined ? data.aciklama : eski.aciklama;
-        const yeniBankaId = data.bankaId !== undefined ? data.bankaId : (eski.bankaId || null);
-
-        if (b.id === yeniBankaId) {
-          let degisim = 0;
-          const yeniDovizTutar = data.dovizTutar !== undefined ? data.dovizTutar : eski.dovizTutar;
-          const newAmount = yeniDovizTutar ? yeniDovizTutar : yeniTutar;
-          if (ArtisTurleri.includes(yeniTur)) degisim = newAmount;
-          else if (AzalisTurleri.includes(yeniTur)) degisim = -newAmount;
-          else if (yeniTur === 'transfer') {
-            if (yeniAciklama && yeniAciklama.toUpperCase().includes('GELEN')) degisim = newAmount;
-            else degisim = -newAmount;
-          }
-          bakiye += degisim;
-        }
-
-        return { ...b, guncelBakiye: Number(bakiye.toFixed(2)) };
-      }));
-
-      return prev.map(h => h.id === id ? { ...h, ...data } : h);
+  const addCariHareketBulk = useCallback(async (
+    items: Array<Omit<CariHareket, 'id' | 'olusturmaTarihi'> & { id?: string; islemHash?: string | null }>,
+    options?: { deduplicate?: boolean }
+  ): Promise<{ success: boolean; insertedCount: number; skippedCount: number }> => {
+    if (!items || items.length === 0) {
+      return { success: true, insertedCount: 0, skippedCount: 0 };
+    }
+    const res = await apiFetch('/api/cari-hareketler/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ items, deduplicate: options?.deduplicate ?? true })
     });
+    if (!res?.success) {
+      throw new Error(res?.message || 'Toplu banka hareketi kaydı başarısız oldu.');
+    }
+    if (Array.isArray(res.inserted) && res.inserted.length > 0) {
+      setCariHareketler(prev => [...res.inserted, ...prev]);
+      await fetchBankaHesaplari();
+    }
+    return {
+      success: true,
+      insertedCount: Number(res.insertedCount) || 0,
+      skippedCount: Number(res.skippedCount) || 0
+    };
+  }, [fetchBankaHesaplari]);
+
+  const updateCariHareket = useCallback(async (id: string, data: Partial<CariHareket>) => {
+    const eski = cariHareketler.find(h => h.id === id);
+    setCariHareketler(prev => prev.map(h => h.id === id ? { ...h, ...data } : h));
+
+    if (eski) {
+      const merged: CariHareket = {
+        ...eski,
+        ...data,
+        bankaId: data.bankaId !== undefined ? data.bankaId : (eski.bankaId || null)
+      };
+      if (eski.bankaId || merged.bankaId) {
+        setBankaHesaplari(bankalar => bankalar.map(b => {
+          let bakiye = Number(b.guncelBakiye) || 0;
+          if (b.id === eski.bankaId) {
+            bakiye -= calcBankMovementDelta(eski, b.dovizTuru);
+          }
+          if (b.id === merged.bankaId) {
+            bakiye += calcBankMovementDelta(merged, b.dovizTuru);
+          }
+          return { ...b, guncelBakiye: Number(bakiye.toFixed(2)) };
+        }));
+      }
+    }
+
     try { await apiFetch(`/api/cari-hareketler/${id}`, { method: 'PUT', body: JSON.stringify(data) }); }
     catch (e) { console.error('Cari hareket güncellenemedi:', e); }
-  }, []);
+  }, [cariHareketler]);
 
   const deleteCariHareket = useCallback(async (id: string) => {
     const silinecek = cariHareketler.find(h => h.id === id);
-    if (silinecek && silinecek.bankaId) {
-       setBankaHesaplari(prev => prev.map(b => {
-         if (b.id === silinecek.bankaId) {
-           const ArtisTurleri: IslemTuru[] = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-           const AzalisTurleri: IslemTuru[] = [
-             'odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 
-             'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 
-             'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi',
-             'cek_senet_verilen'
-           ];
+    const trfGroup = silinecek?.bagliFaturaId && String(silinecek.bagliFaturaId).startsWith('trf_')
+      ? String(silinecek.bagliFaturaId)
+      : null;
+    const toRemove = cariHareketler.filter(h => h.id === id || (trfGroup && h.bagliFaturaId === trfGroup));
+    const removeSet = new Set(toRemove.map(h => h.id));
 
-           let degisim = 0;
-           const amount = silinecek.dovizTutar ? silinecek.dovizTutar : silinecek.tutar;
-           if (ArtisTurleri.includes(silinecek.islemTuru)) {
-             degisim = -amount; // Eklenen gelir silinirse bakiye düşer
-           } else if (AzalisTurleri.includes(silinecek.islemTuru)) {
-             degisim = amount; // Eklenen gider silinirse bakiye artar
-           } else if (silinecek.islemTuru === 'transfer') {
-              if (silinecek.aciklama && silinecek.aciklama.toUpperCase().includes('GELEN')) degisim = -amount;
-              else degisim = amount;
-           }
-
-           if (degisim !== 0) {
-             return { ...b, guncelBakiye: Number((b.guncelBakiye + degisim).toFixed(2)) };
-           }
-         }
-         return b;
-       }));
+    if (toRemove.some(h => h.bankaId)) {
+      setBankaHesaplari(prev => prev.map(b => {
+        let bakiye = Number(b.guncelBakiye) || 0;
+        for (const h of toRemove) {
+          if (h.bankaId === b.id) {
+            bakiye -= calcBankMovementDelta(h, b.dovizTuru);
+          }
+        }
+        return { ...b, guncelBakiye: Number(bakiye.toFixed(2)) };
+      }));
     }
-    setCariHareketler(prev => prev.filter(h => h.id !== id));
+    setCariHareketler(prev => prev.filter(h => !removeSet.has(h.id)));
     try { await apiFetch(`/api/cari-hareketler/${id}`, { method: 'DELETE' }); }
     catch (e) { console.error('Cari hareket silinemedi:', e); }
   }, [cariHareketler]);
+
+  const deleteCariHareketBulk = useCallback(async (ids: string[]) => {
+    if (!ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const trfGroups = new Set<string>();
+    for (const h of cariHareketler) {
+      if (idSet.has(h.id) && h.bagliFaturaId && String(h.bagliFaturaId).startsWith('trf_')) {
+        trfGroups.add(String(h.bagliFaturaId));
+      }
+    }
+    const allToRemove = cariHareketler.filter(
+      h => idSet.has(h.id) || (h.bagliFaturaId && trfGroups.has(String(h.bagliFaturaId)))
+    );
+    const removeSet = new Set(allToRemove.map(h => h.id));
+    setCariHareketler(prev => prev.filter(h => !removeSet.has(h.id)));
+
+    try {
+      await apiFetch('/api/cari-hareketler/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids })
+      });
+      await fetchBankaHesaplari();
+    } catch (e) {
+      console.error('Toplu cari hareket silinemedi:', e);
+    }
+  }, [cariHareketler, fetchBankaHesaplari]);
 
   const hesaplaCariBakiye = useCallback((cariId: string): CariBakiyeOzet => {
     const hareketler = cariHareketler.filter(h => h.cariId === cariId);
@@ -221,10 +221,10 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     let odenen = 0;
 
     hareketler.forEach(h => {
-      const val = Number(h.tutar) || 0;
-      if (h.islemTuru === 'satis_faturasi') {
+      const val = Math.abs(Number(h.tutar) || 0);
+      if (h.islemTuru === 'satis_faturasi' || h.islemTuru === 'alis_iade') {
         toplamBorc += val;
-      } else if (h.islemTuru === 'alis_faturasi') {
+      } else if (h.islemTuru === 'alis_faturasi' || h.islemTuru === 'satis_iade') {
         toplamAlacak += val;
       } else if (['tahsilat', 'cek_senet_alinan', 'diger_gelir'].includes(h.islemTuru)) {
         tahsilEdilen += val;
@@ -276,31 +276,37 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     catch (e) { console.error('Cek-senet silinemedi:', e); }
   }, []);
 
-  const updateCekSenetDurum = useCallback((id: string, durum: 'bekliyor' | 'odendi' | 'karsiliksiz', bankaId?: string) => {
-    setCekSenetler(prev => prev.map(c => {
-      if (c.id === id) {
-        if (durum === 'odendi' && c.durum !== 'odendi') {
-           const hTuru = c.islemTipi === 'alinan' ? 'tahsilat' : 'odeme';
-           addCariHareket({
-             cariId: c.cariId,
-             tarih: new Date().toISOString().split('T')[0],
-             islemTuru: hTuru,
-             tutar: c.tutar,
-             aciklama: `${c.tip.toUpperCase()} Ödemesi (${c.belgeNo})`,
-             bagliFaturaId: c.id,
-             bankaId: bankaId || null
-           });
-        }
-        return { ...c, durum };
+  const updateCekSenetDurum = useCallback(async (id: string, durum: 'bekliyor' | 'odendi' | 'karsiliksiz', bankaId?: string) => {
+    const target = cekSenetler.find(c => c.id === id);
+    if (!target) return;
+
+    setCekSenetler(prev => prev.map(c => c.id === id ? { ...c, durum } : c));
+    try {
+      await apiFetch(`/api/cek-senetler/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...target, durum })
+      });
+      if (durum === 'odendi' && target.durum !== 'odendi') {
+        const hTuru: IslemTuru = target.islemTipi === 'alinan' ? 'tahsilat' : 'odeme';
+        await addCariHareket({
+          cariId: target.cariId,
+          tarih: new Date().toISOString().split('T')[0],
+          islemTuru: hTuru,
+          tutar: Number(target.tutar) || 0,
+          aciklama: `${target.tip.toUpperCase()} Ödemesi (${target.belgeNo})`,
+          bagliFaturaId: target.id,
+          bankaId: bankaId && bankaId !== 'nakit' ? bankaId : null
+        });
       }
-      return c;
-    }));
-  }, [addCariHareket]);
+    } catch (e) {
+      console.error('Çek/senet durumu güncellenemedi:', e);
+    }
+  }, [cekSenetler, addCariHareket]);
 
   // ==================== BANKA CRUD ====================
 
   const addBankaHesabi = useCallback(async (data: BankaHesabiFormData) => {
-    const acilis = data.acilisBakiyesi || 0;
+    const acilis = Number(data.acilisBakiyesi) || 0;
     const yeni: BankaHesabi = { ...data, guncelBakiye: acilis, acilisBakiyesi: acilis, id: 'b' + Date.now().toString() + Math.random().toString(36).substr(2, 5) };
     setBankaHesaplari(prev => [yeni, ...prev]);
     try { await apiFetch('/api/banka-hesaplari', { method: 'POST', body: JSON.stringify(yeni) }); }
@@ -308,19 +314,15 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
   }, []);
 
   const updateBankaHesabi = useCallback(async (id: string, data: BankaHesabiFormData) => {
-    let finalDataToAPI = data;
-    setBankaHesaplari(prev => prev.map(b => {
-      if (b.id === id) {
-        const acilisFarki = (data.acilisBakiyesi || 0) - (b.acilisBakiyesi || 0);
-        const yeniGuncel = b.guncelBakiye + acilisFarki;
-        finalDataToAPI = { ...data, guncelBakiye: yeniGuncel };
-        return { ...b, ...data, guncelBakiye: yeniGuncel };
-      }
-      return b;
-    }));
+    const mevcut = bankaHesaplari.find(b => b.id === id);
+    const acilisFarki = (Number(data.acilisBakiyesi) || 0) - (Number(mevcut?.acilisBakiyesi) || 0);
+    const yeniGuncel = Number(((Number(mevcut?.guncelBakiye) || 0) + acilisFarki).toFixed(2));
+    const finalDataToAPI = { ...data, guncelBakiye: yeniGuncel };
+
+    setBankaHesaplari(prev => prev.map(b => b.id === id ? { ...b, ...data, guncelBakiye: yeniGuncel } : b));
     try { await apiFetch(`/api/banka-hesaplari/${id}`, { method: 'PUT', body: JSON.stringify(finalDataToAPI) }); }
     catch (e) { console.error('Banka hesabı güncellenemedi:', e); }
-  }, []);
+  }, [bankaHesaplari]);
 
   const deleteBankaHesabi = useCallback(async (id: string) => {
     setBankaHesaplari(prev => prev.filter(b => b.id !== id));
@@ -359,30 +361,13 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     const fullData = { ...existingFatura, ...data };
 
     setKesilecekFaturalar(prev => prev.map(f => f.id === id ? fullData : f));
-    try { 
-      await apiFetch(`/api/kesilecek-faturalar/${id}`, { method: 'PUT', body: JSON.stringify(fullData) }); 
-      
-      // Eğer durum 'kesildi' yapıldıysa, cariId varsa bir CariHareket ekle!
-      if (data.durum === 'kesildi') {
-        if (existingFatura.cariId) {
-          const yeniHareket: CariHareket = {
-            id: 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-            cariId: existingFatura.cariId, 
-            tarih: data.faturaTarihi || existingFatura.faturaTarihi || new Date().toISOString().split('T')[0], 
-            islemTuru: 'satis_faturasi',
-            tutar: data.tutar || existingFatura.tutar,
-            aciklama: `Satış Faturası (Plan - GİB Gönderim: ${existingFatura.ad || ''})`.trim(),
-            bagliFaturaId: id, 
-            olusturmaTarihi: new Date().toISOString().split('T')[0], 
-            dekontDosya: null
-          };
-          setCariHareketler(prev => [yeniHareket, ...prev]);
-          await apiFetch('/api/cari-hareketler', { method: 'POST', body: JSON.stringify(yeniHareket) });
-        }
-      }
+    try {
+      // Gerçek SatisFatura oluştuğunda addSatisFatura zaten tekil CariHareket oluşturduğu için
+      // burada mükerrer ikinci bir CariHareket kaydı açılmaz.
+      await apiFetch(`/api/kesilecek-faturalar/${id}`, { method: 'PUT', body: JSON.stringify(fullData) });
     }
     catch (e) { console.error('Kesilecek fatura güncellenemedi:', e); }
-  }, [kesilecekFaturalar, cariHareketler]);
+  }, [kesilecekFaturalar]);
 
   const deleteKesilecekFatura = useCallback(async (id: string) => {
     setKesilecekFaturalar(prev => prev.filter(f => f.id !== id));
@@ -447,12 +432,15 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
     setGiderKategorileri,
     fetchCariler,
     fetchCariHareketler,
+    fetchBankaHesaplari,
     addCari,
     updateCari,
     deleteCari,
     addCariHareket,
+    addCariHareketBulk,
     updateCariHareket,
     deleteCariHareket,
+    deleteCariHareketBulk,
     hesaplaCariBakiye,
     addCekSenet,
     updateCekSenet,

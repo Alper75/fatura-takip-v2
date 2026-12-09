@@ -121,11 +121,15 @@ export function VergiRaporu() {
 
       // 3. Matrah x KDV Oranı Uyumsuzluğu veya Ayrıştırılmamış ÖİV / Telsiz Ücreti Kontrolü
       if (!hasMultiKdv && matrah > 0 && oran > 0) {
+        const tevkifat = Number(f.tevkifatTutari) || 0;
+        const stopaj = Number(f.stopajTutari) || 0;
         const beklenen = Math.round((matrah * oran) / 100 * 100) / 100;
-        const bakiyeFarki = Math.round((toplam - matrah - kdv - oiv) * 100) / 100;
-        if ((oiv === 0 && Math.abs(beklenen - kdv) > 1.5) || Math.abs(bakiyeFarki) > 0.5) {
+        const beklenenNet = Math.round((matrah + kdv + oiv - tevkifat - stopaj) * 100) / 100;
+        const beklenenBrut = Math.round((matrah + kdv + oiv) * 100) / 100;
+        const bakiyeFarki = Math.min(Math.abs(toplam - beklenenNet), Math.abs(toplam - beklenenBrut));
+        if ((oiv === 0 && Math.abs(beklenen - kdv) > 1.5) || bakiyeFarki > 0.5) {
           const gercekMatrah = kdv > 0 ? Math.round((kdv / (oran / 100)) * 100) / 100 : matrah;
-          const hesaplananOiv = Math.round((toplam - gercekMatrah - kdv) * 100) / 100;
+          const hesaplananOiv = Math.round((toplam + tevkifat + stopaj - gercekMatrah - kdv) * 100) / 100;
           kdvUyumsuzluklari.push({
             fatura: f,
             tur: 'Alış',

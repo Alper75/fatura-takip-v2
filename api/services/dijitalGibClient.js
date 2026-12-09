@@ -1,7 +1,10 @@
 import axios from 'axios';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+
+const hashPwd = (pwd) => crypto.createHash('sha256').update(String(pwd || '')).digest('hex');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -266,6 +269,7 @@ class DijitalGibClient {
         const tokenItem = {
           token: data.token,
           user: data.user || { userid },
+          pwdHash: hashPwd(password),
           expiresAt: Date.now() + 50 * 60 * 1000 // ~50 dk geçerli say
         };
         this.tokenCache.set(userid, tokenItem);
@@ -286,9 +290,9 @@ class DijitalGibClient {
    * Otomatik giriş: Captcha'yı otomatik alıp çözer ve login olur.
    */
   async autoLogin(userid, password, geminiApiKey = null, maxAttempts = 3) {
-    // Önce geçerli cache'de token var mı?
+    // Önce geçerli cache'de şifresi doğrulanan token var mı?
     const cached = this.tokenCache.get(userid);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > Date.now() && cached.pwdHash && cached.pwdHash === hashPwd(password)) {
       return { success: true, token: cached.token, fromCache: true, user: cached.user };
     }
 

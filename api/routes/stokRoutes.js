@@ -420,6 +420,38 @@ router.post('/api/stok/hareketler', authMiddleware, async (req, res) => {
   }
 });
 
+router.put('/api/stok/hareketler/:id/iptal', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const movRs = await client.execute({
+      sql: 'SELECT id, tip, referans_no FROM stok_hareketler WHERE id = ? AND company_id = ? LIMIT 1',
+      args: [req.params.id, companyId]
+    });
+    const mov = movRs.rows[0];
+    if (!mov) {
+      return res.status(404).json({ success: false, message: 'Stok hareketi bulunamadı.' });
+    }
+
+    const stmts = [
+      {
+        sql: 'UPDATE stok_hareketler SET iptal = 1 WHERE id = ? AND company_id = ?',
+        args: [req.params.id, companyId]
+      }
+    ];
+    // Depolar arası transfer ise eşleşen karşı bacağı da birlikte iptal et
+    if ((mov.tip === 'TRANSFER_CIKIS' || mov.tip === 'TRANSFER_GIRIS') && mov.referans_no && String(mov.referans_no).startsWith('TRA-')) {
+      stmts.push({
+        sql: "UPDATE stok_hareketler SET iptal = 1 WHERE referans_no = ? AND company_id = ? AND tip IN ('TRANSFER_CIKIS', 'TRANSFER_GIRIS')",
+        args: [mov.referans_no, companyId]
+      });
+    }
+    await client.batch(stmts, 'write');
+    res.json({ success: true, data: { cancelled: true } });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
 // Inventory Sessions (Sayım)
 router.get('/api/stok/sayimlar', authMiddleware, async (req, res) => {
   try {
@@ -447,7 +479,12 @@ router.get('/api/stok/sayimlar/:id', authMiddleware, async (req, res) => {
             FROM stok_sayim_kalemler WHERE sayim_id = ? AND company_id = ?`,
       args: [req.params.id, req.user.companyId]
     });
-    res.json({ success: true, sayim: sayimRs.rows[0], kalemler: kalemlerRs.rows });
+    res.json({
+      success: true,
+      sayim: sayimRs.rows[0],
+      kalemler: kalemlerRs.rows,
+      data: { sayim: sayimRs.rows[0], kalemler: kalemlerRs.rows }
+    });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -473,10 +510,10 @@ router.post('/api/stok/sayimlar/baslat', authMiddleware, async (req, res) => {
       // For each product, calculate current stock in this warehouse
       return {
         sql: `INSERT INTO stok_sayim_kalemler (id, sayim_id, urun_id, sistem_miktari, sayim_miktari, company_id)
-              SELECT ?, ?, ?, 
-              COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) 
+              SELECT ?, ?, ?,
+              COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END)
                FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND iptal = 0 AND company_id = ?), 0),
-              COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) 
+              COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END)
                FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND iptal = 0 AND company_id = ?), 0),
               ?`,
         args: [uuidv4(), sayimId, u.id, u.id, depoId, req.user.companyId, u.id, depoId, req.user.companyId, req.user.companyId]
@@ -487,7 +524,7 @@ router.post('/api/stok/sayimlar/baslat', authMiddleware, async (req, res) => {
       await client.batch(batch, "write");
     }
 
-    res.json({ success: true, id: sayimId });
+    res.json({ success: true, id: sayimId, data: { id: sayimId } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -534,12 +571,12 @@ router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
     }
 
     movements.push({
-      sql: 'UPDATE stok_sayimlar SET durum = ?, onaylayan_kullanici = ? WHERE id = ? AND company_id = ?',
-      args: ['ONAYLANDI', kullanici || 'Admin', id, req.user.companyId]
+      sql: 'UPDATE stok_sayimlar SET durum = ?, onaylayan_kullanici = ?, onay_tarihi = ? WHERE id = ? AND company_id = ?',
+      args: ['ONAYLANDI', kullanici || 'Admin', now, id, req.user.companyId]
     });
 
     await client.batch(movements, "write");
-    res.json({ success: true });
+    res.json({ success: true, data: { approved: true } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -548,44 +585,61 @@ router.get('/api/stok/analiz', authMiddleware, async (req, res) => {
   try {
     const compId = req.user.companyId;
 
-    // 1. Get all products and categories
-    const urunlerRs = await client.execute({
-      sql: 'SELECT * FROM stok_urunler WHERE aktif = 1 AND company_id = ?',
-      args: [compId]
-    });
-    const kategorilerRs = await client.execute({
-      sql: 'SELECT * FROM stok_kategoriler WHERE company_id = ?',
-      args: [compId]
-    });
-    const hareketlerRs = await client.execute({
-      sql: "SELECT * FROM stok_hareketler WHERE iptal = 0 AND company_id = ?",
-      args: [compId]
-    });
+    const [urunlerRs, kategorilerRs, ozetRs, sonAlisRs] = await Promise.all([
+      client.execute({
+        sql: 'SELECT * FROM stok_urunler WHERE aktif = 1 AND company_id = ?',
+        args: [compId]
+      }),
+      client.execute({
+        sql: 'SELECT * FROM stok_kategoriler WHERE company_id = ?',
+        args: [compId]
+      }),
+      client.execute({
+        sql: `SELECT
+                urun_id,
+                COUNT(*) as move_count,
+                SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) as net_miktar
+              FROM stok_hareketler
+              WHERE iptal = 0 AND company_id = ?
+              GROUP BY urun_id`,
+        args: [compId]
+      }),
+      client.execute({
+        sql: `SELECT urun_id, birim_fiyat
+              FROM stok_hareketler
+              WHERE iptal = 0 AND company_id = ? AND tip IN ('GIRIS', 'DEVIR') AND COALESCE(birim_fiyat, 0) > 0
+              ORDER BY tarih DESC, rowid DESC`,
+        args: [compId]
+      })
+    ]);
 
     const urunler = urunlerRs.rows;
     const kategoriler = kategorilerRs.rows;
-    const hareketler = hareketlerRs.rows;
+    const ozetMap = new Map((ozetRs.rows || []).map(r => [String(r.urun_id), {
+      moveCount: Number(r.move_count) || 0,
+      netMiktar: Number(r.net_miktar) || 0
+    }]));
+    const latestPriceMap = new Map();
+    for (const r of sonAlisRs.rows || []) {
+      const uid = String(r.urun_id);
+      if (!latestPriceMap.has(uid)) {
+        latestPriceMap.set(uid, Number(r.birim_fiyat) || 0);
+      }
+    }
 
-    // 2. Calculation logic (similar to mock but on DB data)
     const productStocks = urunler.map(u => {
-      const uMoves = hareketler.filter(h => h.urun_id === u.id);
-      const totalAmount = uMoves.reduce((total, h) => {
-        const isGiris = ['GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS'].includes(h.tip);
-        return isGiris ? total + h.miktar : total - h.miktar;
-      }, 0);
-
-      const lastPurchase = uMoves.filter(h => h.tip === 'GIRIS').pop();
-      const unitVal = lastPurchase?.birim_fiyat || u.birim_fiyat || 0;
-      const totalVal = totalAmount * unitVal;
+      const stat = ozetMap.get(String(u.id)) || { moveCount: 0, netMiktar: 0 };
+      const unitVal = latestPriceMap.get(String(u.id)) || Number(u.birim_fiyat) || 0;
+      const totalVal = stat.netMiktar * unitVal;
 
       return {
         id: u.id,
         urunAdi: u.urun_adi,
         stokKodu: u.stok_kodu,
         kategoriId: u.kategori_id,
-        miktar: totalAmount,
+        miktar: stat.netMiktar,
         deger: totalVal,
-        moveCount: uMoves.length,
+        moveCount: stat.moveCount,
         minStok: u.minimum_stok
       };
     });

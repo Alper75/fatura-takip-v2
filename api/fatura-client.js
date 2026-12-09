@@ -37,7 +37,7 @@ function assertApiSuccess(response) {
             const t = String(m?.type || '').toUpperCase();
             return t === 'ERROR' || t === 'HATA' || t === 'WARN' || t === 'WARNING';
         });
-        
+
         if (errItem) {
             const text = typeof errItem === 'string' ? errItem : (errItem.text || errItem.description || JSON.stringify(errItem));
             if (text && !text.includes('başarı') && !text.includes('basari') && !text.includes('başarılı')) {
@@ -93,11 +93,11 @@ export class FaturaClient {
             const response = await fetch(`${this.baseURL}/earsiv-services/dispatch`, {
                 method: "POST",
                 headers: this.buildHeaders(`${this.baseURL}/index.jsp`),
-                body: `cmd=${command}&callid=${generateUUID()}&pageName=${pageName}&token=${token}&jp=${encodeURIComponent(JSON.stringify(data))}`,
+                body: `cmd=${encodeURIComponent(command)}&callid=${generateUUID()}&pageName=${encodeURIComponent(pageName)}&token=${encodeURIComponent(token || '')}&jp=${encodeURIComponent(JSON.stringify(data))}`,
                 signal: controller.signal,
             });
             clearTimeout(timeoutId);
-            
+
             const responseText = await response.text();
             try {
                 const json = JSON.parse(responseText);
@@ -126,7 +126,7 @@ export class FaturaClient {
             const response = await fetch(`${this.baseURL}/earsiv-services/assos-login`, {
                 method: "POST",
                 headers: this.buildHeaders(`${this.baseURL}/intragiris.html`),
-                body: `assoscmd=${this.loginCmd}&rtype=json&userid=${userName}&sifre=${password}&sifre2=${password}&parola=1&`,
+                body: `assoscmd=${encodeURIComponent(this.loginCmd)}&rtype=json&userid=${encodeURIComponent(userName)}&sifre=${encodeURIComponent(password)}&sifre2=${encodeURIComponent(password)}&parola=1&`,
                 signal: controller.signal,
             });
             clearTimeout(timeoutId);
@@ -362,7 +362,7 @@ export class FaturaClient {
 
         // GİB portalında oluşturulan taslağın gerçek ETTN (UUID) değerini çekelim
         let realUuid = "";
-        
+
         // 1. Yanıt metninde doğrudan UUID varsa al
         const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
         const directMatch = JSON.stringify(invoice).match(uuidRegex);
@@ -422,12 +422,12 @@ export class FaturaClient {
             }
         }
 
-        return { 
-            date: invoiceData.faturaTarihi, 
-            uuid: realUuid || "", 
+        return {
+            date: invoiceData.faturaTarihi,
+            uuid: realUuid || "",
             taxIDOrTRID: vknClean,
             paymentTotal: invoiceData.odenecekTutar,
-            ...invoice 
+            ...invoice
         };
     }
 

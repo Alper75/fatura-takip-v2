@@ -144,12 +144,17 @@ router.get('/api/admin/users', authMiddleware, adminMiddleware, async (req, res)
   }
 });
 
+const ALLOWED_TENANT_ROLES = new Set(['admin', 'muhasebe', 'satis', 'depo', 'personnel']);
+
 // Create new company user with role and permissions
 router.post('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) => {
   const { tc, name, email, password, role = 'personnel', permissions } = req.body;
   if (!tc || !password) {
     return res.status(400).json({ success: false, message: 'Kullanıcı adı/TC ve şifre gereklidir.' });
   }
+  const safeRole = ALLOWED_TENANT_ROLES.has(role)
+    ? role
+    : (role === 'super_admin' && req.user.role === 'super_admin' ? 'super_admin' : 'personnel');
 
   try {
     const existing = await client.execute({
@@ -168,7 +173,7 @@ router.post('/api/admin/users', authMiddleware, adminMiddleware, async (req, res
         INSERT INTO users (tc, password, role, company_id, name, email, permissions, status, must_change_password)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0)
       `,
-      args: [tc, hashedPassword, role, req.user.companyId, name || '', email || '', permString]
+      args: [tc, hashedPassword, safeRole, req.user.companyId, name || '', email || '', permString]
     });
 
     res.json({ 
@@ -198,6 +203,10 @@ router.put('/api/admin/users/:id', authMiddleware, adminMiddleware, async (req, 
     // Protect admin from accidentally locking self out
     if (Number(id) === req.user.id && role && role !== req.user.role && req.user.role === 'admin') {
       return res.status(400).json({ success: false, message: 'Kendi yönetici rolünüzü değiştiremezsiniz.' });
+    }
+
+    if (role && !ALLOWED_TENANT_ROLES.has(role) && !(role === 'super_admin' && req.user.role === 'super_admin')) {
+      return res.status(403).json({ success: false, message: 'Geçersiz veya yetkisiz kullanıcı rolü.' });
     }
 
     const permString = permissions !== undefined ? (typeof permissions === 'string' ? permissions : JSON.stringify(permissions)) : null;
@@ -269,12 +278,14 @@ router.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, async (re
 
 router.post('/api/auth/change-password', authMiddleware, async (req, res) => {
   const { newPassword } = req.body;
-  if (!newPassword) return res.status(400).json({ success: false, message: 'Yeni şifre gereklidir.' });
+  if (!newPassword || String(newPassword).length < 4) {
+    return res.status(400).json({ success: false, message: 'En az 4 karakterli yeni şifre gereklidir.' });
+  }
   try {
     const hashedPassword = bcrypt.hashSync(newPassword, 10);
     await client.execute({
-      sql: 'UPDATE users SET password = ?, must_change_password = 0 WHERE id = ? AND company_id = ?',
-      args: [hashedPassword, req.user.id, req.user.companyId]
+      sql: 'UPDATE users SET password = ?, must_change_password = 0 WHERE id = ?',
+      args: [hashedPassword, req.user.id]
     });
     res.json({ success: true, message: 'Şifre başarıyla değiştirildi.' });
   } catch (error) {
@@ -319,7 +330,7 @@ router.get('/api/my-company', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/my-company', authMiddleware, async (req, res) => {
+router.put('/api/my-company', authMiddleware, adminMiddleware, async (req, res) => {
   const { name, tax_no, address, email, company_type } = req.body;
   const compId = req.user.companyId || 1;
   try {
@@ -426,32 +437,32 @@ router.put('/api/super/companies/:id', authMiddleware, superAdminMiddleware, asy
 router.delete('/api/super/companies/:id', authMiddleware, superAdminMiddleware, async (req, res) => {
   const { id } = req.params;
   if (String(id) === '1') return res.status(400).json({ success: false, message: 'Varsayılan şirket silinemez.' });
-  
+
   try {
-    // 1. Manually delete all associated data (Cascade)
+    // Teklif ve sipariş kalemlerini üst kayıtlar silinmeden önce temizle
+    await client.execute({ sql: 'DELETE FROM teklif_kalemleri WHERE teklif_id IN (SELECT id FROM teklifler WHERE company_id = ?)', args: [id] }).catch(() => {});
+    await client.execute({ sql: 'DELETE FROM siparis_kalemleri WHERE siparis_id IN (SELECT id FROM siparisler WHERE company_id = ?)', args: [id] }).catch(() => {});
+
     const tables = [
-      'users', 'personnel', 'pointage', 'leaves', 'documents', 
-      'assets', 'trainings', 'payroll', 'requests', 'announcements', 
-      'cariler', 'cari_hareketler', 'satis_faturalari', 'alis_faturalari', 
-      'cek_senetler', 'banka_hesaplari', 'masraf_kurallari', 
-      'kesilecek_faturalar', 'gider_kategorileri'
+      'fatura_tahsilatlar', 'cari_hareketler', 'satis_faturalari', 'alis_faturalari',
+      'cek_senetler', 'banka_hesaplari', 'masraf_kurallari', 'kesilecek_faturalar',
+      'gider_kategorileri', 'cariler', 'stok_sayim_kalemler', 'stok_sayimlar',
+      'stok_uyarilar', 'stok_hareketler', 'stok_urunler', 'stok_depolar', 'stok_kategoriler',
+      'siparisler', 'teklifler', 'mutabakatlar', 'evrak_havuzu', 'luca_hesap_plani',
+      'yapay_zeka_kurallari', 'auto_sync_logs', 'gib_credentials', 'company_files',
+      'company_folders', 'company_vehicles', 'company_settings',
+      'pointage', 'leaves', 'documents', 'assets', 'trainings', 'payroll',
+      'requests', 'announcements', 'personnel', 'users'
     ];
 
-    const deleteStatements = tables.map(t => ({
-      sql: `DELETE FROM ${t} WHERE company_id = ?`,
-      args: [id]
-    }));
+    for (const t of tables) {
+      await client.execute({ sql: `DELETE FROM ${t} WHERE company_id = ?`, args: [id] }).catch(() => {});
+    }
 
-    // Add company deletion itself
-    deleteStatements.push({
-      sql: 'DELETE FROM companies WHERE id = ?',
-      args: [id]
-    });
-
-    await client.batch(deleteStatements);
+    await client.execute({ sql: 'DELETE FROM companies WHERE id = ?', args: [id] });
     res.json({ success: true, message: 'Şirket ve tüm bağlı veriler başarıyla silindi.' });
-  } catch (error) { 
-    res.status(500).json({ success: false, message: error.message }); 
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
@@ -459,35 +470,10 @@ router.delete('/api/super/companies/:id', authMiddleware, superAdminMiddleware, 
 
 router.get('/api/admin/db-init', authMiddleware, adminMiddleware, async (req, res) => {
   try {
-    await initDb();
+    await initDb({ force: true });
     res.json({ success: true, message: 'Veritabanı şeması başarıyla başlatıldı ve güncellendi.' });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Veritabanı başlatma hatası: ' + error.message });
-  }
-});
-
-// Upgrade to Super Admin Route (Constraint Fix + Role Update)
-// NOTE: We use a secret param to allow browser access without Bearer token
-router.get('/api/admin/upgrade-to-super', async (req, res) => {
-  const secret = req.query.secret;
-  if (secret !== 'super_upgrade_88') {
-    return res.status(401).json({ success: false, message: 'Unauthorized: Geçersiz anahtar.' });
-  }
-
-  try {
-    console.log('Starting Super Admin Upgrade...');
-    await client.execute({
-      sql: "UPDATE users SET role = 'super_admin' WHERE tc = 'admin'",
-      args: []
-    });
-
-    res.json({ 
-      success: true, 
-      message: 'Başarıyla Süper Admin yapıldınız! Lütfen sayfayı yenileyin veya çıkış-giriş yapın.' 
-    });
-  } catch (error) {
-    console.error('UPGRADE ERROR:', error);
-    res.status(500).json({ success: false, message: 'Yükseltme hatası: ' + error.message });
   }
 });
 

@@ -40,7 +40,7 @@ export interface IStokHareket {
   id: string;
   urunId: string;
   depoId: string;
-  tip: 'GIRIS' | 'CIKIS' | 'TRANSFER_GIRIS' | 'TRANSFER_CIKIS' | 'SAYIM_GIRIS' | 'SAYIM_CIKIS';
+  tip: 'GIRIS' | 'CIKIS' | 'DEVIR' | 'TRANSFER_GIRIS' | 'TRANSFER_CIKIS' | 'SAYIM_GIRIS' | 'SAYIM_CIKIS';
   miktar: number;
   birimFiyat: number;
   tutar: number;

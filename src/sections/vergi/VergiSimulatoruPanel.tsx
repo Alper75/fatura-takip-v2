@@ -142,26 +142,50 @@ export function VergiSimulatoruPanel({ selectedYil, selectedAy }: VergiSimulator
     let kumulatifAlisMatrah = 0;
     let kumulatifKkegOiv = 0;
     let kumulatifSatisStopaj = 0;
+    const isIadeDoc = (f: any) => String(f.faturaTipi || '').toUpperCase() === 'IADE';
+    const parseYearMonth = (ds?: string): [number, number] | null => {
+      if (!ds) return null;
+      const parts = String(ds).split('T')[0].split('-');
+      if (parts.length < 2) return null;
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      return Number.isFinite(y) && Number.isFinite(m) ? [y, m] : null;
+    };
 
     for (const f of satisFaturalari) {
-      if (!f.faturaTarihi) continue;
-      const d = new Date(f.faturaTarihi);
-      if (d.getFullYear() === selectedYil && d.getMonth() + 1 <= endMonth) {
-        kumulatifSatisMatrah += Number(f.matrah) || 0;
-        kumulatifSatisStopaj += Number(f.stopajTutari) || 0;
+      const ym = parseYearMonth(f.faturaTarihi);
+      if (!ym) continue;
+      if (ym[0] === selectedYil && ym[1] <= endMonth) {
+        const sign = isIadeDoc(f) ? -1 : 1;
+        kumulatifSatisMatrah += sign * Math.abs(Number(f.matrah) || 0);
+        kumulatifSatisStopaj += sign * Math.abs(Number(f.stopajTutari) || 0);
       }
     }
 
     for (const f of alisFaturalari) {
-      if (!f.faturaTarihi) continue;
-      const d = new Date(f.faturaTarihi);
-      if (d.getFullYear() === selectedYil && d.getMonth() + 1 <= endMonth) {
-        kumulatifAlisMatrah += Number(f.matrah) || 0;
-        {
-          // Yalnızca KKEG olan ek vergiler (ÖİV / Telsiz); ÖTV/BTV ve Konaklama/Damga gider kısmı hariç
-          const oiv = Number(f.oivTutari) || 0;
+      const ym = parseYearMonth(f.faturaTarihi);
+      if (!ym) continue;
+      if (ym[0] === selectedYil && ym[1] <= endMonth) {
+        const sign = isIadeDoc(f) ? -1 : 1;
+        const matrahVal = Math.abs(Number(f.matrah) || 0);
+        kumulatifAlisMatrah += sign * matrahVal;
+        if (!isIadeDoc(f)) {
+          // 1) Yalnızca KKEG olan ek vergiler (ÖİV / Telsiz); ÖTV/BTV ve Konaklama/Damga gider kısmı hariç
+          const oiv = Math.abs(Number(f.oivTutari) || 0);
           const gidereEk = Math.min(oiv, Math.max(0, Number(f.otvTutari) || 0) + Math.max(0, Number(f.konaklamaVergisi) || 0));
           kumulatifKkegOiv += Math.max(0, oiv - gidereEk);
+
+          // 2) Binek Araç %30 Gider Kısıtı KKEG Matrahı (ticari kârda %100 düşülen matrahın %30'u mali kâra eklenir)
+          const plateNorm = String(f.vehiclePlate || '').trim().toUpperCase().replace(/\s+/g, '');
+          const matchedVeh = plateNorm
+            ? activeCompany?.vehicles?.find(v => String(v.plate || '').trim().toUpperCase().replace(/\s+/g, '') === plateNorm)
+            : undefined;
+          const isPassengerKkeg = Boolean(f.hasKkeg) || (matchedVeh?.type === 'passenger') || (
+            !matchedVeh && Boolean(plateNorm)
+          ) || (f.aciklama || '').includes('%30 KKEG');
+          if (isPassengerKkeg && matrahVal > 0) {
+            kumulatifKkegOiv += Math.round(matrahVal * 0.30 * 100) / 100;
+          }
         }
       }
     }
@@ -186,7 +210,7 @@ export function VergiSimulatoruPanel({ selectedYil, selectedAy }: VergiSimulator
       hesaplananVergi,
       netOdenecekGecici,
     };
-  }, [satisFaturalari, alisFaturalari, selectedYil, selectedQuarter, taxRegime]);
+  }, [satisFaturalari, alisFaturalari, selectedYil, selectedQuarter, taxRegime, activeCompany?.vehicles]);
 
   // 3. "Ne Olur?" Simülasyonu
   const simulasyon = useMemo(() => {

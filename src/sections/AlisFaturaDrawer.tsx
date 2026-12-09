@@ -95,12 +95,12 @@ export function AlisFaturaDrawer() {
       const sameSupplier = (vkn.length >= 10 && exVkn === vkn) ||
                            (unvan.length >= 3 && exUnvan.length >= 3 && (exUnvan === unvan || exUnvan.includes(unvan) || unvan.includes(exUnvan)));
 
-      // 1. Birebir aynı Fatura/Fiş No + Aynı Tedarikçi + Aynı KDV Oranı (Çoklu KDV satırlarını mükerrer saymamak için KDV oranını da kontrol et)
-      if (fNo.length >= 3 && exNo === fNo && sameSupplier && exKdv === kdvOrani) {
+      // 1. Birebir aynı Fatura/Fiş No + Aynı Tedarikçi (Tek kayıt = Tek belge standardı)
+      if (fNo.length >= 3 && exNo === fNo && sameSupplier) {
         return true;
       }
 
-      // 2. Aynı Tarih + Aynı Tedarikçi + Aynı KDV + Aynı Tutar (±0.50 TL tolerans)
+      // 2. Aynı Tarih + Aynı Tedarikçi + Aynı Toplam Tutar (±0.50 TL tolerans)
       if (tarih && exTarih === tarih && sameSupplier && tutar > 0 && Math.abs(exTutar - tutar) <= 0.50 && exKdv === kdvOrani) {
         return true;
       }
@@ -299,6 +299,14 @@ export function AlisFaturaDrawer() {
         delete newErrors[field as keyof AlisFaturaFormData];
 
         const newData = { ...f.data, [field]: value };
+        // Kullanıcı KDV oranını veya tutarı manuel değiştirdiğinde tekli KDV hesabına dönsün
+        if (field === 'kdvOrani' || field === 'toplamTutar') {
+          newData.kdv1 = 0;
+          newData.kdv10 = 0;
+          newData.kdv20 = 0;
+          newData.matrah = undefined;
+          newData.kdvTutari = undefined;
+        }
         
         // Akıllı Öğrenme & Tedarikçi Hafızası: Açıklama, VKN veya Satıcı değiştiğinde geçmişten/kuraldan hesap kodu ata
         if ((field === 'malHizmetAdi' || field === 'tedarikciAdi' || field === 'tedarikciVkn') && !newData.muhasebeKodu) {
@@ -476,6 +484,15 @@ export function AlisFaturaDrawer() {
         }
 
         const isEditMode = !!(f.data as any).id;
+        let kdv1Val = Number(f.data.kdv1) || 0;
+        let kdv10Val = Number(f.data.kdv10) || 0;
+        let kdv20Val = Number(f.data.kdv20) || 0;
+        if ((kdv1Val + kdv10Val + kdv20Val) <= 0 && hes.kdvTutari > 0) {
+          const rNum = parseFloat(f.data.kdvOrani || '20');
+          if (rNum === 1) kdv1Val = Math.round(hes.kdvTutari * 100) / 100;
+          else if (rNum === 8 || rNum === 10) kdv10Val = Math.round(hes.kdvTutari * 100) / 100;
+          else if (rNum > 0) kdv20Val = Math.round(hes.kdvTutari * 100) / 100;
+        }
         const invoicePayload = {
           ...finalData,
           toplamTutar: f.data.toplamTutar,
@@ -483,6 +500,9 @@ export function AlisFaturaDrawer() {
           tutarTuru: f.tutarTuru,
           matrah: hes.matrah,
           kdvTutari: hes.kdvTutari,
+          kdv1: kdv1Val,
+          kdv10: kdv10Val,
+          kdv20: kdv20Val,
           tevkifatTutari: hes.tevkifatTutari,
           stopajTutari: hes.stopajTutari,
           oivTutari: hes.oivTutari,

@@ -10,15 +10,31 @@ export const client = url ? createClient({
   authToken: authToken,
 }) : null;
 
-export async function initDb() {
-  console.log('Initializing Turso Database Schema...');
-  
+export const SCHEMA_VERSION = '2026_12_08_v2';
+
+export async function initDb(options = { force: false }) {
   if (!client) {
     console.error('Cannot initialize database: client is null.');
     return;
   }
 
   try {
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        version TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    if (!options?.force) {
+      const migRs = await client.execute('SELECT version FROM schema_migrations WHERE id = 1');
+      if (migRs.rows[0]?.version === SCHEMA_VERSION) {
+        return;
+      }
+    }
+
+    console.log('Initializing Turso Database Schema...');
     // Şirketler (Companies)
     await client.execute(`
       CREATE TABLE IF NOT EXISTS companies (
@@ -51,7 +67,271 @@ export async function initDb() {
       );
     `);
 
-    // ... (All other tables)
+    // Temel Finans, Fatura, Cari, Banka ve İK Yan Tabloları (Sıfır kurulum uyumluluğu)
+    await client.batch([
+      `CREATE TABLE IF NOT EXISTS cariler (
+        id TEXT PRIMARY KEY,
+        tip TEXT NOT NULL,
+        unvan TEXT NOT NULL,
+        vkn_tckn TEXT,
+        vergi_dairesi TEXT,
+        adres TEXT,
+        telefon TEXT,
+        eposta TEXT,
+        olusturma_tarihi TEXT NOT NULL,
+        company_id INTEGER DEFAULT 1,
+        muhasebe_kodu TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS cari_hareketler (
+        id TEXT PRIMARY KEY,
+        cari_id TEXT NOT NULL,
+        tarih TEXT NOT NULL,
+        islem_turu TEXT NOT NULL,
+        tutar REAL NOT NULL,
+        aciklama TEXT,
+        bagli_fatura_id TEXT,
+        banka_id TEXT,
+        dekont_dosya TEXT,
+        kategori_id TEXT,
+        olusturma_tarihi TEXT NOT NULL,
+        company_id INTEGER DEFAULT 1,
+        muhasebe_kodu TEXT,
+        doviz_turu TEXT,
+        doviz_tutar REAL,
+        doviz_kuru REAL,
+        luca_transferred_at TEXT,
+        islem_hash TEXT,
+        FOREIGN KEY (cari_id) REFERENCES cariler(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS satis_faturalari (
+        id TEXT PRIMARY KEY,
+        tc_vkn TEXT,
+        ad TEXT,
+        soyad TEXT,
+        adres TEXT,
+        kdv_orani REAL,
+        alinan_ucret REAL,
+        matrah REAL,
+        kdv_tutari REAL,
+        tevkifat_orani TEXT,
+        tevkifat_tutari REAL,
+        stopaj_orani TEXT,
+        stopaj_tutari REAL,
+        pdf_dosya TEXT,
+        pdf_dosya_adi TEXT,
+        fatura_tarihi TEXT,
+        odeme_tarihi TEXT,
+        odeme_durumu TEXT DEFAULT 'odenmedi',
+        odeme_dekontu TEXT,
+        odeme_dekontu_adi TEXT,
+        cari_id TEXT,
+        vade_tarihi TEXT,
+        aciklama TEXT,
+        olusturma_tarihi TEXT NOT NULL,
+        company_id INTEGER DEFAULT 1,
+        fatura_no TEXT,
+        tevkifat_kodu TEXT,
+        stopaj_kodu TEXT DEFAULT '022',
+        muhasebe_kodu TEXT,
+        urun_id TEXT,
+        depo_id TEXT,
+        gib_uuid TEXT,
+        karsi_hesap_kodu TEXT,
+        kdv1 REAL DEFAULT 0,
+        kdv10 REAL DEFAULT 0,
+        kdv20 REAL DEFAULT 0,
+        oiv_tutari REAL DEFAULT 0,
+        otv_tutari REAL DEFAULT 0,
+        konaklama_vergisi REAL DEFAULT 0,
+        vergi_detay_json TEXT,
+        fatura_tipi TEXT DEFAULT 'SATIS',
+        para_birimi TEXT DEFAULT 'TRY',
+        doviz_kuru REAL DEFAULT 1,
+        doviz_tutari REAL,
+        odenen_tutar REAL DEFAULT 0,
+        kalan_tutar REAL DEFAULT 0,
+        luca_transferred_at TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS alis_faturalari (
+        id TEXT PRIMARY KEY,
+        fatura_no TEXT,
+        fatura_tarihi TEXT,
+        tedarikci_adi TEXT,
+        tedarikci_vkn TEXT,
+        mal_hizmet_adi TEXT,
+        toplam_tutar REAL,
+        kdv_orani REAL,
+        kdv_tutari REAL,
+        matrah REAL,
+        tevkifat_orani TEXT,
+        tevkifat_tutari REAL,
+        stopaj_orani TEXT,
+        stopaj_tutari REAL,
+        pdf_dosya TEXT,
+        pdf_dosya_adi TEXT,
+        fatura_tarihi_raw TEXT,
+        odeme_tarihi TEXT,
+        odeme_durumu TEXT DEFAULT 'odenmedi',
+        odeme_dekontu TEXT,
+        odeme_dekontu_adi TEXT,
+        cari_id TEXT,
+        vade_tarihi TEXT,
+        aciklama TEXT,
+        olusturma_tarihi TEXT NOT NULL,
+        company_id INTEGER DEFAULT 1,
+        muhasebe_kodu TEXT,
+        urun_id TEXT,
+        depo_id TEXT,
+        vehicle_plate TEXT,
+        kdv1 REAL DEFAULT 0,
+        kdv10 REAL DEFAULT 0,
+        kdv20 REAL DEFAULT 0,
+        karsi_hesap_kodu TEXT,
+        oiv_tutari REAL DEFAULT 0,
+        otv_tutari REAL DEFAULT 0,
+        konaklama_vergisi REAL DEFAULT 0,
+        vergi_detay_json TEXT,
+        fatura_tipi TEXT DEFAULT 'SATIS',
+        para_birimi TEXT DEFAULT 'TRY',
+        doviz_kuru REAL DEFAULT 1,
+        doviz_tutari REAL,
+        gib_uuid TEXT,
+        odenen_tutar REAL DEFAULT 0,
+        kalan_tutar REAL DEFAULT 0,
+        mahsup_satirlari TEXT,
+        has_kkeg INTEGER DEFAULT 0,
+        kdv_hesap_kodu TEXT,
+        luca_transferred_at TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS cek_senetler (
+        id TEXT PRIMARY KEY,
+        tip TEXT NOT NULL,
+        islem_tipi TEXT NOT NULL,
+        cari_id TEXT,
+        belge_no TEXT,
+        tutar REAL,
+        vade_tarihi TEXT,
+        verilis_tarihi TEXT,
+        durum TEXT DEFAULT 'bekliyor',
+        aciklama TEXT,
+        company_id INTEGER DEFAULT 1
+      )`,
+      `CREATE TABLE IF NOT EXISTS banka_hesaplari (
+        id TEXT PRIMARY KEY,
+        hesap_adi TEXT NOT NULL,
+        banka_adi TEXT NOT NULL,
+        iban TEXT,
+        hesap_no TEXT,
+        kart_no TEXT,
+        doviz_turu TEXT DEFAULT 'TRY',
+        guncel_bakiye REAL DEFAULT 0,
+        company_id INTEGER DEFAULT 1,
+        muhasebe_kodu TEXT,
+        acilis_bakiyesi REAL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS masraf_kurallari (
+        id TEXT PRIMARY KEY,
+        anahtar_kelime TEXT NOT NULL,
+        islem_turu TEXT NOT NULL,
+        aciklama TEXT,
+        company_id INTEGER DEFAULT 1 REFERENCES companies(id),
+        kategori_id TEXT,
+        muhasebe_kodu TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS kesilecek_faturalar (
+        id TEXT PRIMARY KEY,
+        ad TEXT NOT NULL,
+        soyad TEXT,
+        vkn_tckn TEXT,
+        vergi_dairesi TEXT,
+        adres TEXT,
+        il TEXT,
+        ilce TEXT,
+        tutar REAL,
+        kdv_dahil INTEGER DEFAULT 1,
+        kdv_orani REAL,
+        fatura_tarihi TEXT,
+        aciklama TEXT,
+        olusturma_tarihi TEXT NOT NULL,
+        durum TEXT DEFAULT 'bekliyor',
+        cari_id TEXT,
+        company_id INTEGER DEFAULT 1,
+        gib_uuid TEXT,
+        fatura_no TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS gider_kategorileri (
+        id TEXT PRIMARY KEY,
+        ad TEXT NOT NULL,
+        company_id INTEGER DEFAULT 1,
+        muhasebe_kodu TEXT,
+        tip TEXT DEFAULT 'GIDER'
+      )`,
+      `CREATE TABLE IF NOT EXISTS stok_sayimlar (
+        id TEXT PRIMARY KEY,
+        depo_id TEXT NOT NULL,
+        tarih TEXT NOT NULL,
+        durum TEXT DEFAULT 'TASLAK',
+        aciklama TEXT,
+        onaylayan_kullanici TEXT,
+        onay_tarihi TEXT,
+        company_id INTEGER DEFAULT 1
+      )`,
+      `CREATE TABLE IF NOT EXISTS stok_sayim_kalemler (
+        id TEXT PRIMARY KEY,
+        sayim_id TEXT NOT NULL,
+        urun_id TEXT NOT NULL,
+        sistem_miktari REAL DEFAULT 0,
+        sayim_miktari REAL DEFAULT 0,
+        company_id INTEGER DEFAULT 1,
+        FOREIGN KEY (sayim_id) REFERENCES stok_sayimlar(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        personnel_id INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        upload_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+        company_id INTEGER DEFAULT 1 REFERENCES companies(id),
+        FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS assets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        personnel_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        serial_number TEXT,
+        given_date DATE,
+        return_date DATE,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        company_id INTEGER DEFAULT 1 REFERENCES companies(id),
+        FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS trainings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        personnel_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        date DATE,
+        expiry_date DATE,
+        certificate_path TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        company_id INTEGER DEFAULT 1 REFERENCES companies(id),
+        FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS payroll (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        personnel_id INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        year INTEGER NOT NULL,
+        base_salary REAL,
+        bonuses REAL DEFAULT 0,
+        deductions REAL DEFAULT 0,
+        net_salary REAL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        company_id INTEGER DEFAULT 1 REFERENCES companies(id),
+        UNIQUE(personnel_id, month, year),
+        FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE
+      )`
+    ], "write");
     await client.execute(`CREATE TABLE IF NOT EXISTS gib_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER UNIQUE NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE);`);
     await client.execute(`CREATE TABLE IF NOT EXISTS personnel (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, company_id INTEGER NOT NULL, first_name TEXT NOT NULL, last_name TEXT NOT NULL, email TEXT, phone TEXT, position TEXT, department TEXT, salary REAL, annual_leave_days INTEGER DEFAULT 14, status TEXT DEFAULT 'Active', start_date DATE, end_date DATE, puantaj_menu_active BOOLEAN DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE);`);
     await client.execute(`CREATE TABLE IF NOT EXISTS leaves (id INTEGER PRIMARY KEY AUTOINCREMENT, personnel_id INTEGER NOT NULL, company_id INTEGER NOT NULL, type TEXT NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL, status TEXT DEFAULT 'PENDING', description TEXT, document_path TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE);`);
@@ -59,7 +339,7 @@ export async function initDb() {
     await client.execute(`CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY AUTOINCREMENT, personnel_id INTEGER NOT NULL, company_id INTEGER NOT NULL, type TEXT NOT NULL, amount REAL NOT NULL, date DATE NOT NULL, status TEXT DEFAULT 'PENDING', description TEXT, receipt_path TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (personnel_id) REFERENCES personnel(id) ON DELETE CASCADE, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE);`);
     await client.execute(`CREATE TABLE IF NOT EXISTS announcements (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, type TEXT DEFAULT 'General', created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE);`);
     await client.execute(`CREATE TABLE IF NOT EXISTS luca_hesap_plani (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER NOT NULL, kod TEXT NOT NULL, ad TEXT NOT NULL, tur TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE, UNIQUE(company_id, kod));`);
-    
+
     // Teklifler (Quotations)
     await client.execute(`
       CREATE TABLE IF NOT EXISTS teklifler (
@@ -170,7 +450,7 @@ export async function initDb() {
         FOREIGN KEY (folder_id) REFERENCES company_folders(id) ON DELETE CASCADE
       );
     `);
-    
+
     // Firma Ayarları
     await client.execute(`
       CREATE TABLE IF NOT EXISTS company_settings (
@@ -311,94 +591,94 @@ export async function initDb() {
 
     // Column sync
     const tablesToUpdate = [
-      'cariler','cari_hareketler','satis_faturalari','alis_faturalari',
-      'cek_senetler','banka_hesaplari','masraf_kurallari','kesilecek_faturalar',
+      'cariler', 'cari_hareketler', 'satis_faturalari', 'alis_faturalari',
+      'cek_senetler', 'banka_hesaplari', 'masraf_kurallari', 'kesilecek_faturalar',
       'gider_kategorileri', 'stok_kategoriler', 'stok_urunler', 'stok_depolar', 'stok_hareketler'
     ];
     for (const table of tablesToUpdate) {
-        try {
-          const info = await client.execute(`PRAGMA table_info(${table})`);
-          if (!info.rows.some(col => col.name === 'company_id')) {
-            await client.execute(`ALTER TABLE ${table} ADD COLUMN company_id INTEGER DEFAULT 1`);
+      try {
+        const info = await client.execute(`PRAGMA table_info(${table})`);
+        if (!info.rows.some(col => col.name === 'company_id')) {
+          await client.execute(`ALTER TABLE ${table} ADD COLUMN company_id INTEGER DEFAULT 1`);
+        }
+        if (table === 'cariler' && !info.rows.some(col => col.name === 'muhasebe_kodu')) {
+          await client.execute(`ALTER TABLE cariler ADD COLUMN muhasebe_kodu TEXT`);
+        }
+        if (table === 'cari_hareketler') {
+          if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
+            await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN muhasebe_kodu TEXT`);
           }
-          if (table === 'cariler' && !info.rows.some(col => col.name === 'muhasebe_kodu')) {
-            await client.execute(`ALTER TABLE cariler ADD COLUMN muhasebe_kodu TEXT`);
+          if (!info.rows.some(col => col.name === 'doviz_turu')) {
+            await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_turu TEXT`);
           }
-          if (table === 'cari_hareketler') {
-            if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
-              await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN muhasebe_kodu TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'doviz_turu')) {
-              await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_turu TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'doviz_tutar')) {
-              await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_tutar REAL`);
-            }
-            if (!info.rows.some(col => col.name === 'doviz_kuru')) {
-              await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_kuru REAL`);
-            }
+          if (!info.rows.some(col => col.name === 'doviz_tutar')) {
+            await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_tutar REAL`);
           }
-          if (table === 'gider_kategorileri') {
-            if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
-              await client.execute(`ALTER TABLE gider_kategorileri ADD COLUMN muhasebe_kodu TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'tip')) {
-              await client.execute(`ALTER TABLE gider_kategorileri ADD COLUMN tip TEXT DEFAULT 'GIDER'`);
-            }
+          if (!info.rows.some(col => col.name === 'doviz_kuru')) {
+            await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN doviz_kuru REAL`);
           }
-          if (table === 'banka_hesaplari') {
-            if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
-              await client.execute(`ALTER TABLE banka_hesaplari ADD COLUMN muhasebe_kodu TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'acilis_bakiyesi')) {
-              await client.execute(`ALTER TABLE banka_hesaplari ADD COLUMN acilis_bakiyesi REAL DEFAULT 0`);
-            }
+        }
+        if (table === 'gider_kategorileri') {
+          if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
+            await client.execute(`ALTER TABLE gider_kategorileri ADD COLUMN muhasebe_kodu TEXT`);
           }
-          if (table === 'masraf_kurallari') {
-            if (!info.rows.some(col => col.name === 'kategori_id')) {
-              await client.execute(`ALTER TABLE masraf_kurallari ADD COLUMN kategori_id TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
-              await client.execute(`ALTER TABLE masraf_kurallari ADD COLUMN muhasebe_kodu TEXT`);
-            }
+          if (!info.rows.some(col => col.name === 'tip')) {
+            await client.execute(`ALTER TABLE gider_kategorileri ADD COLUMN tip TEXT DEFAULT 'GIDER'`);
           }
-          // Stok Hareketleri Ek Sütunlar
-          if (table === 'stok_hareketler') {
-            if (!info.rows.some(col => col.name === 'lot_no')) {
-              await client.execute(`ALTER TABLE stok_hareketler ADD COLUMN lot_no TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'son_kullanma_tarihi')) {
-              await client.execute(`ALTER TABLE stok_hareketler ADD COLUMN son_kullanma_tarihi DATETIME`);
-            }
+        }
+        if (table === 'banka_hesaplari') {
+          if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
+            await client.execute(`ALTER TABLE banka_hesaplari ADD COLUMN muhasebe_kodu TEXT`);
           }
-          if (table === 'kesilecek_faturalar') {
-            if (!info.rows.some(col => col.name === 'gib_uuid')) {
-              await client.execute(`ALTER TABLE kesilecek_faturalar ADD COLUMN gib_uuid TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'fatura_no')) {
-              await client.execute(`ALTER TABLE kesilecek_faturalar ADD COLUMN fatura_no TEXT`);
-            }
+          if (!info.rows.some(col => col.name === 'acilis_bakiyesi')) {
+            await client.execute(`ALTER TABLE banka_hesaplari ADD COLUMN acilis_bakiyesi REAL DEFAULT 0`);
           }
-          if (table === 'satis_faturalari') {
-            if (!info.rows.some(col => col.name === 'gib_uuid')) {
-              await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN gib_uuid TEXT`);
-            }
+        }
+        if (table === 'masraf_kurallari') {
+          if (!info.rows.some(col => col.name === 'kategori_id')) {
+            await client.execute(`ALTER TABLE masraf_kurallari ADD COLUMN kategori_id TEXT`);
           }
-          if (table === 'alis_faturalari') {
-            if (!info.rows.some(col => col.name === 'gib_uuid')) {
-              await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN gib_uuid TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'mahsup_satirlari')) {
-              await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN mahsup_satirlari TEXT`);
-            }
-            if (!info.rows.some(col => col.name === 'has_kkeg')) {
-              await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN has_kkeg INTEGER DEFAULT 0`);
-            }
-            if (!info.rows.some(col => col.name === 'kdv_hesap_kodu')) {
-              await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN kdv_hesap_kodu TEXT`);
-            }
+          if (!info.rows.some(col => col.name === 'muhasebe_kodu')) {
+            await client.execute(`ALTER TABLE masraf_kurallari ADD COLUMN muhasebe_kodu TEXT`);
           }
-        } catch (e) {}
+        }
+        // Stok Hareketleri Ek Sütunlar
+        if (table === 'stok_hareketler') {
+          if (!info.rows.some(col => col.name === 'lot_no')) {
+            await client.execute(`ALTER TABLE stok_hareketler ADD COLUMN lot_no TEXT`);
+          }
+          if (!info.rows.some(col => col.name === 'son_kullanma_tarihi')) {
+            await client.execute(`ALTER TABLE stok_hareketler ADD COLUMN son_kullanma_tarihi DATETIME`);
+          }
+        }
+        if (table === 'kesilecek_faturalar') {
+          if (!info.rows.some(col => col.name === 'gib_uuid')) {
+            await client.execute(`ALTER TABLE kesilecek_faturalar ADD COLUMN gib_uuid TEXT`);
+          }
+          if (!info.rows.some(col => col.name === 'fatura_no')) {
+            await client.execute(`ALTER TABLE kesilecek_faturalar ADD COLUMN fatura_no TEXT`);
+          }
+        }
+        if (table === 'satis_faturalari') {
+          if (!info.rows.some(col => col.name === 'gib_uuid')) {
+            await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN gib_uuid TEXT`);
+          }
+        }
+        if (table === 'alis_faturalari') {
+          if (!info.rows.some(col => col.name === 'gib_uuid')) {
+            await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN gib_uuid TEXT`);
+          }
+          if (!info.rows.some(col => col.name === 'mahsup_satirlari')) {
+            await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN mahsup_satirlari TEXT`);
+          }
+          if (!info.rows.some(col => col.name === 'has_kkeg')) {
+            await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN has_kkeg INTEGER DEFAULT 0`);
+          }
+          if (!info.rows.some(col => col.name === 'kdv_hesap_kodu')) {
+            await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN kdv_hesap_kodu TEXT`);
+          }
+        }
+      } catch (e) { }
     }
 
     // Teklif & Sipariş Kalemleri İskonto columns
@@ -413,7 +693,7 @@ export async function initDb() {
         await client.execute('ALTER TABLE siparis_kalemleri ADD COLUMN iskonto_orani REAL DEFAULT 0');
         await client.execute('ALTER TABLE siparis_kalemleri ADD COLUMN iskonto_tutari REAL DEFAULT 0');
       }
-    } catch(e) { console.error('Error syncing iskonto columns', e) }
+    } catch (e) { console.error('Error syncing iskonto columns', e) }
 
 
     // Companies table sync (for new column company_type)
@@ -443,7 +723,7 @@ export async function initDb() {
       if (!sfInfo.rows.some(col => col.name === 'oiv_tutari')) {
         await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN oiv_tutari REAL DEFAULT 0`);
       }
-    } catch (e) {}
+    } catch (e) { }
 
     // Alis_faturalari sync for muhasebe_kodu
     try {
@@ -475,7 +755,7 @@ export async function initDb() {
       if (!afInfo.rows.some(col => col.name === 'karsi_hesap_kodu')) {
         await client.execute(`ALTER TABLE alis_faturalari ADD COLUMN karsi_hesap_kodu TEXT`);
       }
-    } catch (e) {}
+    } catch (e) { }
 
     // GİB vergi kırılımı (oiv_tutari = KDV dışı tüm ek vergiler toplamı olarak KALIR;
     // otv_tutari = maliyete eklenen ÖTV/BTV/TRT..., konaklama_vergisi = KKEG olmayan Konaklama/Damga/BSMV,
@@ -487,6 +767,15 @@ export async function initDb() {
         if (!has('otv_tutari')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN otv_tutari REAL DEFAULT 0`);
         if (!has('konaklama_vergisi')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN konaklama_vergisi REAL DEFAULT 0`);
         if (!has('vergi_detay_json')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN vergi_detay_json TEXT`);
+        if (!has('fatura_tipi')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN fatura_tipi TEXT DEFAULT 'SATIS'`);
+        if (!has('para_birimi')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN para_birimi TEXT DEFAULT 'TRY'`);
+        if (!has('doviz_kuru')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN doviz_kuru REAL DEFAULT 1`);
+        if (!has('doviz_tutari')) await client.execute(`ALTER TABLE ${tbl} ADD COLUMN doviz_tutari REAL`);
+        if (tbl === 'satis_faturalari') {
+          if (!has('kdv1')) await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN kdv1 REAL DEFAULT 0`);
+          if (!has('kdv10')) await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN kdv10 REAL DEFAULT 0`);
+          if (!has('kdv20')) await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN kdv20 REAL DEFAULT 0`);
+        }
       } catch (e) {
         console.warn(`[db] ${tbl} vergi kırılım kolonları eklenemedi:`, e.message);
       }
@@ -515,19 +804,19 @@ export async function initDb() {
       if (!sfInfo2.rows.some(col => col.name === 'depo_id')) {
         await client.execute(`ALTER TABLE satis_faturalari ADD COLUMN depo_id TEXT`);
       }
-    } catch (e) {}
+    } catch (e) { }
 
     // Default User & Company logic
     const compCheck = await client.execute('SELECT COUNT(*) as count FROM companies');
     if (Number(compCheck.rows[0].count) === 0) {
-        await client.execute("INSERT INTO companies (id, name, status) VALUES (1, 'Varsayılan Şirket', 'active')");
+      await client.execute("INSERT INTO companies (id, name, status) VALUES (1, 'Varsayılan Şirket', 'active')");
     }
-    
+
     const superAdminCheck = await client.execute({ sql: 'SELECT COUNT(*) as count FROM users WHERE role = ?', args: ['super_admin'] });
     if (Number(superAdminCheck.rows[0].count) === 0) {
-        const superPassword = bcrypt.hashSync('123456', 10);
-        await client.execute({ sql: "INSERT INTO users (tc, password, role, must_change_password) VALUES ('superadmin', ?, 'super_admin', 0)", args: [superPassword] });
-        console.log('Default superadmin user created.');
+      const superPassword = bcrypt.hashSync('123456', 10);
+      await client.execute({ sql: "INSERT INTO users (tc, password, role, must_change_password) VALUES ('superadmin', ?, 'super_admin', 0)", args: [superPassword] });
+      console.log('Default superadmin user created.');
     }
 
     // Fatura Parçalı Tahsilat / Ödeme Tablosu
@@ -606,6 +895,14 @@ export async function initDb() {
       const chCols = await client.execute(`PRAGMA table_info(cari_hareketler)`);
       if (!chCols.rows.some(col => col.name === 'luca_transferred_at')) {
         await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN luca_transferred_at TEXT`);
+      }
+      if (!chCols.rows.some(col => col.name === 'islem_hash')) {
+        await client.execute(`ALTER TABLE cari_hareketler ADD COLUMN islem_hash TEXT`);
+      }
+
+      const sayimCols = await client.execute(`PRAGMA table_info(stok_sayimlar)`);
+      if (!sayimCols.rows.some(col => col.name === 'onay_tarihi')) {
+        await client.execute(`ALTER TABLE stok_sayimlar ADD COLUMN onay_tarihi TEXT`);
       }
     } catch (e) {
       console.warn('Fatura tahsilat kolonları senkronize edilirken uyarı:', e.message);
@@ -698,21 +995,58 @@ export async function initDb() {
       );
     `);
 
-    // Stok modülü performans indeksleri
+    // Evrak Havuzu locked_at kolonu (çoklu sunucu ve asılı kalma koruması)
+    try {
+      const ehCols = await client.execute(`PRAGMA table_info(evrak_havuzu)`);
+      if (!ehCols.rows.some(col => col.name === 'locked_at')) {
+        await client.execute(`ALTER TABLE evrak_havuzu ADD COLUMN locked_at DATETIME`);
+      }
+    } catch { }
+
+    // Tüm modüller için performans indeksleri
     try {
       await client.batch([
         "CREATE INDEX IF NOT EXISTS idx_stok_urunler_company_name ON stok_urunler(company_id, urun_adi)",
         "CREATE INDEX IF NOT EXISTS idx_stok_hareketler_company_tarih ON stok_hareketler(company_id, tarih DESC)",
         "CREATE INDEX IF NOT EXISTS idx_stok_hareketler_company_urun ON stok_hareketler(company_id, urun_id, iptal)",
+        "CREATE INDEX IF NOT EXISTS idx_stok_hareketler_company_fatura ON stok_hareketler(company_id, bagli_fatura_id)",
         "CREATE INDEX IF NOT EXISTS idx_stok_depolar_company_kod ON stok_depolar(company_id, kod)",
-        "CREATE INDEX IF NOT EXISTS idx_stok_kategoriler_company_ad ON stok_kategoriler(company_id, ad)"
+        "CREATE INDEX IF NOT EXISTS idx_stok_kategoriler_company_ad ON stok_kategoriler(company_id, ad)",
+        "CREATE INDEX IF NOT EXISTS idx_alis_company_tarih ON alis_faturalari(company_id, fatura_tarihi DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_alis_company_olusturma ON alis_faturalari(company_id, olusturma_tarihi DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_alis_company_uuid ON alis_faturalari(company_id, gib_uuid)",
+        "CREATE INDEX IF NOT EXISTS idx_alis_company_vkn_no ON alis_faturalari(company_id, tedarikci_vkn, fatura_no)",
+        "CREATE INDEX IF NOT EXISTS idx_satis_company_tarih ON satis_faturalari(company_id, fatura_tarihi DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_satis_company_olusturma ON satis_faturalari(company_id, olusturma_tarihi DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_satis_company_uuid ON satis_faturalari(company_id, gib_uuid)",
+        "CREATE INDEX IF NOT EXISTS idx_satis_company_no ON satis_faturalari(company_id, fatura_no)",
+        "CREATE INDEX IF NOT EXISTS idx_ch_company_tarih ON cari_hareketler(company_id, tarih DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_ch_company_banka ON cari_hareketler(company_id, banka_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ch_company_cari ON cari_hareketler(company_id, cari_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ch_company_fatura ON cari_hareketler(company_id, bagli_fatura_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ch_company_hash ON cari_hareketler(company_id, islem_hash)",
+        "CREATE INDEX IF NOT EXISTS idx_cariler_company_vkn ON cariler(company_id, vkn_tckn)",
+        "CREATE INDEX IF NOT EXISTS idx_tahsilat_company_fatura ON fatura_tahsilatlar(company_id, fatura_id)",
+        "CREATE INDEX IF NOT EXISTS idx_evrak_queue ON evrak_havuzu(durum, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_evrak_company ON evrak_havuzu(company_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_mutabakat_company ON mutabakatlar(company_id, olusturma_tarihi DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_teklif_kalem_tid ON teklif_kalemleri(teklif_id)",
+        "CREATE INDEX IF NOT EXISTS idx_siparis_kalem_sid ON siparis_kalemleri(siparis_id)",
+        "CREATE INDEX IF NOT EXISTS idx_pointage_company_date ON pointage(company_id, date)"
       ], "write");
     } catch (idxErr) {
-      console.warn('Stok indeks oluşturma uyarısı:', idxErr.message);
+      console.warn('Performans indeks oluşturma uyarısı:', idxErr.message);
     }
 
+    await client.execute({
+      sql: `INSERT INTO schema_migrations (id, version, updated_at)
+            VALUES (1, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET version = excluded.version, updated_at = CURRENT_TIMESTAMP`,
+      args: [SCHEMA_VERSION]
+    });
+
     console.log('Turso Database schema initialized successfully.');
-    
+
     // Luca Tablosu İçin Ekstra Doğrulama
     try {
       const lucaRes = await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='luca_hesap_plani'");

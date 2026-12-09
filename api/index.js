@@ -27,30 +27,37 @@ import evrakRoutes from './routes/evrakRoutes.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// We now call initDb() automatically to ensure the new 'status' column is added.
-initDb()
+const isServerless = process.env.VERCEL === '1';
+
+// Şema kontrolünü tek bir Promise olarak başlat; gelen API istekleri soğuk açılışta şema hazır olana kadar bekler.
+const dbReadyPromise = initDb()
   .then(() => {
-    autoInvoiceFetcher.startScheduler();
-    startEvrakWorker();
+    if (!isServerless) {
+      autoInvoiceFetcher.startScheduler();
+      startEvrakWorker();
+    }
   })
   .catch(e => console.error('Startup DB Init Error:', e));
 
 // BigInt Serialization Fix for LibSQL
-BigInt.prototype.toJSON = function() { return this.toString(); };
+BigInt.prototype.toJSON = function () { return this.toString(); };
 
 const app = express();
 app.use(cors());
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 
-// Global Error Catch for Startup Failures
-app.use((req, res, next) => {
+// Global Error Catch for Startup Failures & DB Ready Barrier
+app.use(async (req, res, next) => {
   if (!client) {
     return res.status(500).json({
       success: false,
-      message: 'Vercel Ayarı Eksik: TURSO_URL tanımlı değil.',
-      error: 'Lütfen Vercel Dashboard > Project Settings > Environment Variables kısmından TURSO_URL ve TURSO_AUTH_TOKEN eklediğinizden ve projenizi "Redeploy" ettiğinizden emin olun.'
+      message: 'Sunucu Ayarı Eksik: TURSO_URL tanımlı değil.',
+      error: 'Lütfen ortam değişkenlerinde TURSO_URL ve TURSO_AUTH_TOKEN tanımlı olduğundan emin olun.'
     });
+  }
+  if (req.path.startsWith('/api/')) {
+    await dbReadyPromise;
   }
   next();
 });
@@ -67,7 +74,7 @@ app.use(mutabakatRoutes);
 app.use(lucaAiCompanyRoutes);
 app.use(evrakRoutes);
 
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(uploadsDir, { dotfiles: 'deny', index: false }));
 
 // Frontend Production build dosyalarını sun (Google Cloud / Standalone için)
 const distDir = path.join(__dirname, '..', 'dist');

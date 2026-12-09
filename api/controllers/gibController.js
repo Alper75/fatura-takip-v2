@@ -7,6 +7,7 @@ import { gibSessionManager } from '../gibSessionManager.js';
 import { dijitalGibClient } from '../services/dijitalGibClient.js';
 import { getTextFileIfExists, saveTextFile } from '../services/fileStorage.js';
 import { xmlParser } from '../utils/shared.js';
+import { parseUblArchiveOrXmlAsync } from '../services/ublParser.js';
 
 function formatGIBTime(d) {
   const hh = String(d.getHours()).padStart(2, '0');
@@ -51,74 +52,22 @@ async function getGibInvoiceDetails(client, token, uuid, signed) {
   let parsedData = { success: true, tutar: 0, matrah: 0, kdvTutari: 0, tevkifatTutari: 0, stopajTutari: 0, aliciVknTckn: '', aliciUnvan: '' };
   
   if (xmlContent) {
-    const jsonObj = xmlParser.parse(xmlContent);
-    if (jsonObj.Invoice) {
-      const inv = jsonObj.Invoice;
-      const monTotal = inv['LegalMonetaryTotal'];
-      const taxTotal = inv['TaxTotal'];
-      const customerParty = inv['AccountingCustomerParty']?.['Party'];
-      
-      const getText = (node) => (typeof node === 'object' && node !== null) ? (node['#text'] || '') : (node || '');
-      const getVkn = (party) => {
-        const idNode = party?.['PartyIdentification'];
-        if (!idNode) return '';
-        const idArray = Array.isArray(idNode) ? idNode : [idNode];
-        for (const ident of idArray) {
-           const id = ident['ID'];
-           if (!id) continue;
-           const isVkn = id['@_schemeID'] === 'VKN' || id['@_schemeID'] === 'TCKN';
-           const val = isVkn ? id['#text'] : (id['#text'] || id);
-           if (val) return String(val).replace('.0', '');
-        }
-        return '';
-      };
-      
-      const getAd = (party) => {
-        const partyName = Array.isArray(party?.['PartyName']) ? party?.['PartyName'][0] : party?.['PartyName'];
-        return getText(partyName?.['Name']) || getText(party?.['PartyLegalEntity']?.['RegistrationName']) || getText(party?.['Person']?.['FirstName']) || '';
-      };
-      const getSoyad = (party) => getText(party?.['Person']?.['FamilyName']) || '';
-
-      let xmlKdvTutari = 0;
-      let xmlStopajTutari = 0;
-      
-      const taxSubtotals = taxTotal?.['TaxSubtotal'];
-      if (taxSubtotals) {
-        const subtotalArr = Array.isArray(taxSubtotals) ? taxSubtotals : [taxSubtotals];
-        for (const sub of subtotalArr) {
-          const taxScheme = sub?.['TaxCategory']?.['TaxScheme'] || sub?.['TaxScheme'];
-          const schemeId = getText(taxScheme?.['ID']) || '';
-          const taxAmount = parseFloat(sub?.['TaxAmount']?.['#text'] || sub?.['TaxAmount'] || 0);
-          
-          if (schemeId === '0015' || schemeId === 'KDV' || String(getText(taxScheme?.['Name'])).toUpperCase().includes('KDV')) {
-            xmlKdvTutari += taxAmount;
-          } else if (schemeId === '0003' || String(getText(taxScheme?.['Name'])).toUpperCase().includes('STOPAJ')) {
-            xmlStopajTutari += taxAmount;
-          }
-        }
-      }
-      if (xmlKdvTutari === 0) {
-        xmlKdvTutari = parseFloat(taxTotal?.['TaxAmount']?.['#text'] || taxTotal?.['TaxAmount'] || 0);
-      }
-
-      let xmlTevkifatTutari = 0;
-      const withholdingTax = inv['WithholdingTaxTotal'];
-      if (withholdingTax) {
-        const whArr = Array.isArray(withholdingTax) ? withholdingTax : [withholdingTax];
-        for (const wh of whArr) {
-          xmlTevkifatTutari += parseFloat(wh?.['TaxAmount']?.['#text'] || wh?.['TaxAmount'] || 0);
-        }
-      }
-
+    const ublDoc = await parseUblArchiveOrXmlAsync(xmlContent, { direction: 'outgoing', uuid: ettn });
+    if (ublDoc) {
       parsedData = {
         success: true,
-        tutar: parseFloat(monTotal?.['PayableAmount']?.['#text'] || monTotal?.['PayableAmount'] || 0),
-        matrah: parseFloat(monTotal?.['TaxExclusiveAmount']?.['#text'] || monTotal?.['TaxExclusiveAmount'] || 0),
-        kdvTutari: xmlKdvTutari,
-        tevkifatTutari: xmlTevkifatTutari,
-        stopajTutari: xmlStopajTutari,
-        aliciVknTckn: getVkn(customerParty),
-        aliciUnvan: (getAd(customerParty) + ' ' + getSoyad(customerParty)).trim(),
+        tutar: ublDoc.payableAmount,
+        matrah: ublDoc.matrah,
+        kdvOrani: ublDoc.kdvOrani,
+        kdvTutari: ublDoc.kdvTutari,
+        tevkifatTutari: ublDoc.tevkifatTutari,
+        stopajTutari: ublDoc.stopajTutari,
+        faturaTipi: ublDoc.faturaTipi,
+        paraBirimi: ublDoc.paraBirimi,
+        dovizKuru: ublDoc.dovizKuru,
+        dovizTutari: ublDoc.dovizTutari,
+        aliciVknTckn: ublDoc.aliciVkn === '-' ? '' : ublDoc.aliciVkn,
+        aliciUnvan: ublDoc.aliciAdi === 'Bilinmiyor' ? '' : ublDoc.aliciAdi,
         rawXml: xmlContent
       };
     } else {
@@ -558,14 +507,15 @@ export async function gibGetInvoices(req, res) {
                 inv.tutar = details.tutar;
                 inv.odenecekTutar = details.tutar;
               }
-              if (details.matrah > 0) {
+              if (details.matrah !== undefined && details.matrah >= 0 && (details.matrah > 0 || details.kdvTutari === 0)) {
                 inv.matrah = details.matrah;
               } else if (inv.tutar > 0 && !inv.matrah) {
                 inv.matrah = +(inv.tutar / 1.20).toFixed(2);
               }
-              if (details.kdvTutari > 0) {
+              if (details.kdvTutari !== undefined && details.kdvTutari >= 0) {
                 inv.kdvTutari = details.kdvTutari;
-              } else if (inv.tutar > 0 && !inv.kdvTutari) {
+                if (details.kdvOrani !== undefined) inv.kdvOrani = details.kdvOrani;
+              } else if (inv.tutar > 0 && inv.kdvTutari === undefined) {
                 inv.kdvTutari = +(inv.tutar - (inv.matrah || 0)).toFixed(2);
               }
               if (details.tevkifatTutari) inv.tevkifatTutari = details.tevkifatTutari;

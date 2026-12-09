@@ -202,8 +202,8 @@ export const HareketListesi: React.FC = () => {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5">
-                        <span className={`font-black ${h.tip === 'GIRIS' || h.tip === 'TRANSFER_GIRIS' ? 'text-emerald-700' : 'text-red-700'}`}>
-                          {h.tip === 'GIRIS' || h.tip === 'TRANSFER_GIRIS' ? '+' : '-'}{h.miktar}
+                        <span className={`font-black ${['GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS'].includes(h.tip) ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {['GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS'].includes(h.tip) ? '+' : '-'}{h.miktar}
                         </span>
                         <span className="text-[9px] text-muted-foreground font-bold">{urun?.anaBirim}</span>
                       </div>

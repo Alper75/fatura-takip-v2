@@ -30,9 +30,9 @@ export const KritikStokListesi: React.FC<Props> = ({ onQuickGiris }) => {
   const filtered = useMemo(() => {
     if (!searchTerm.trim()) return criticalList;
     const q = searchTerm.toLowerCase();
-    return criticalList.filter((item: any) => 
-      (item.ad || '').toLowerCase().includes(q) ||
-      (item.kod || '').toLowerCase().includes(q) ||
+    return criticalList.filter((item: any) =>
+      (item.urunAdi || item.ad || '').toLowerCase().includes(q) ||
+      (item.stokKodu || item.kod || '').toLowerCase().includes(q) ||
       (item.barkod || '').toLowerCase().includes(q)
     );
   }, [criticalList, searchTerm]);
@@ -65,8 +65,11 @@ export const KritikStokListesi: React.FC<Props> = ({ onQuickGiris }) => {
     text += `-------------------------------------------\n`;
 
     criticalList.forEach((item: any, idx: number) => {
-      text += `${idx + 1}. ${item.ad} (Kod: ${item.kod || '-'})\n`;
-      text += `   Mevcut: ${item.mevcutStok} ${item.birim || 'Adet'} | Güvenlik Sınırı: ${item.minimumStok} | İhtiyaç: +${item.fark} ${item.birim || 'Adet'}\n`;
+      const ad = item.urunAdi || item.ad || 'Ürün';
+      const kod = item.stokKodu || item.kod || '-';
+      const birim = item.anaBirim || item.birim || 'Adet';
+      text += `${idx + 1}. ${ad} (Kod: ${kod})\n`;
+      text += `   Mevcut: ${item.mevcutStok} ${birim} | Güvenlik Sınırı: ${item.minimumStok} | İhtiyaç: +${item.fark} ${birim}\n`;
     });
 
     text += `-------------------------------------------\n`;
@@ -217,28 +220,28 @@ export const KritikStokListesi: React.FC<Props> = ({ onQuickGiris }) => {
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-800">{item.ad}</div>
+                        <div className="font-bold text-slate-800">{item.urunAdi || item.ad}</div>
                         <div className="text-xs text-slate-400 flex items-center gap-2 mt-0.5">
-                          {item.kod && <span>Kod: <span className="font-medium text-slate-600">{item.kod}</span></span>}
+                          {(item.stokKodu || item.kod) && <span>Kod: <span className="font-medium text-slate-600">{item.stokKodu || item.kod}</span></span>}
                           {item.barkod && <span>Barkod: <span className="font-mono text-slate-600">{item.barkod}</span></span>}
                         </div>
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
                         <span className="font-semibold text-slate-700">
-                          {item.minimumStok} {item.birim || 'Adet'}
+                          {item.minimumStok} {item.anaBirim || item.birim || 'Adet'}
                         </span>
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
                         <span className={`font-black text-base ${isZero ? 'text-red-600' : 'text-amber-600'}`}>
-                          {item.mevcutStok} {item.birim || 'Adet'}
+                          {item.mevcutStok} {item.anaBirim || item.birim || 'Adet'}
                         </span>
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md font-bold text-xs bg-red-50 text-red-700 border border-red-200">
-                          +{item.fark} {item.birim || 'Adet'}
+                          +{item.fark} {item.anaBirim || item.birim || 'Adet'}
                         </span>
                       </td>
 

@@ -15,7 +15,16 @@ const router = express.Router();
 router.get('/api/telegram/status', authMiddleware, async (req, res) => {
   try {
     const status = telegramBotService.getStatus();
-    res.json({ success: true, ...status });
+    const isOwnBot = Number(telegramBotService.companyId) === Number(req.user.companyId);
+    res.json({
+      success: true,
+      isRunning: isOwnBot ? status.isRunning : false,
+      botInfo: isOwnBot ? status.botInfo : null,
+      targetMode: isOwnBot ? status.targetMode : 'alis_faturasi',
+      allowedChatIds: isOwnBot ? status.allowedChatIds : [],
+      lastError: isOwnBot ? status.lastError : null,
+      logs: isOwnBot ? status.logs : []
+    });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -68,7 +77,7 @@ router.post('/api/telegram/settings', authMiddleware, async (req, res) => {
         allowedChatIds: allowedArr,
         targetMode: settings.telegram_target_mode
       });
-    } else if (!enabled && telegramBotService.isRunning) {
+    } else if (!enabled && telegramBotService.isRunning && Number(telegramBotService.companyId) === Number(req.user.companyId)) {
       await telegramBotService.stop();
     }
 
@@ -93,7 +102,9 @@ router.post('/api/telegram/toggle', authMiddleware, async (req, res) => {
   try {
     const { action } = req.body; // 'start' | 'stop'
     if (action === 'stop') {
-      await telegramBotService.stop();
+      if (Number(telegramBotService.companyId) === Number(req.user.companyId)) {
+        await telegramBotService.stop();
+      }
       await client.execute({
         sql: `INSERT INTO company_settings (company_id, setting_key, setting_value) VALUES (?, 'telegram_bot_enabled', 'false')
               ON CONFLICT(company_id, setting_key) DO UPDATE SET setting_value = 'false'`,
@@ -140,9 +151,9 @@ router.get('/api/luca/hesap-plani', authMiddleware, async (req, res) => {
     });
     console.log(`[Backend] Bulunan hesap sayısı: ${rs.rows.length}`);
     res.json({ success: true, data: rs.rows || [] });
-  } catch (e) { 
+  } catch (e) {
     console.error('[Backend] Luca Get Error:', e);
-    res.status(500).json({ success: false, message: 'Veritabanı hatası: ' + e.message }); 
+    res.status(500).json({ success: false, message: 'Veritabanı hatası: ' + e.message });
   }
 });
 
@@ -160,9 +171,9 @@ router.post('/api/luca/hesap-plani/sync', authMiddleware, async (req, res) => {
         uniqueMap.set(kod, { kod, ad, tur: a.tur || '' });
       }
     });
-    
+
     const uniqueAccounts = Array.from(uniqueMap.values());
-    
+
     // Önce eski kayıtları sil, sonra yenilerini ekle (Tam Senkronizasyon)
     const statements = [
       {
@@ -205,10 +216,10 @@ router.get('/api/settings/:key', authMiddleware, async (req, res, next) => {
 // --- AI ANALYZE PROXY (OPENAI, NVIDIA NIM & GEMINI CORS FIX) ---
 // ============================================================
 router.post(['/api/ai/analyze-invoice', '/api/ai/analyze-text'], authMiddleware, async (req, res) => {
-  const { 
-    fileBase64, 
-    mimeType, 
-    prompt, 
+  const {
+    fileBase64,
+    mimeType,
+    prompt,
     provider: requestedProvider,
     evrenApiKey: bodyEvrenKey,
     evrenModel: bodyEvrenModel,
@@ -221,7 +232,7 @@ router.post(['/api/ai/analyze-invoice', '/api/ai/analyze-text'], authMiddleware,
     geminiApiKey: bodyGeminiKey,
     geminiModel: bodyGeminiModel
   } = req.body;
-  
+
   if (!fileBase64 && !prompt) {
     return res.status(400).json({ success: false, message: 'Analiz edilecek görsel veya metin/prompt verisi bulunamadı.' });
   }
@@ -320,11 +331,11 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
     const runGrok = async () => {
       if (!xaiApiKey) return null;
       const imageUrl = fileBase64 ? (fileBase64.startsWith('data:') ? fileBase64 : `data:${mimeType || 'image/jpeg'};base64,${fileBase64}`) : null;
-      const userContent = imageUrl 
+      const userContent = imageUrl
         ? [
-            { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.' },
-            { type: 'image_url', image_url: { url: imageUrl } }
-          ]
+          { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.' },
+          { type: 'image_url', image_url: { url: imageUrl } }
+        ]
         : prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.';
 
       const candidateModels = Array.from(new Set([
@@ -374,13 +385,13 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
     const runNvidia = async () => {
       if (!nvidiaApiKey) return null;
       const imageUrl = fileBase64 ? (fileBase64.startsWith('data:') ? fileBase64 : `data:${mimeType || 'image/jpeg'};base64,${fileBase64}`) : null;
-      const userContent = imageUrl 
+      const userContent = imageUrl
         ? [
-            { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON objesi döndür. Başka hiçbir açıklama yazma.' },
-            { type: 'image_url', image_url: { url: imageUrl } }
-          ]
+          { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON objesi döndür. Başka hiçbir açıklama yazma.' },
+          { type: 'image_url', image_url: { url: imageUrl } }
+        ]
         : prompt + '\nÖNEMLİ: SADECE geçerli bir JSON objesi döndür. Başka hiçbir açıklama yazma.';
-      
+
       const callTarget = async (m) => {
         const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
           method: 'POST',
@@ -457,7 +468,7 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
                 parts: [{ text: MALI_MUSAVIR_SYSTEM_PROMPT }]
               },
               contents: [{ parts }],
-              generationConfig: { 
+              generationConfig: {
                 responseMimeType: "application/json",
                 maxOutputTokens: 4096,
                 temperature: 0.1
@@ -499,11 +510,11 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
     const runOpenAI = async () => {
       if (!openaiApiKey) return null;
       const imageUrl = fileBase64 ? (fileBase64.startsWith('data:') ? fileBase64 : `data:${mimeType || 'image/jpeg'};base64,${fileBase64}`) : null;
-      const userContent = imageUrl 
+      const userContent = imageUrl
         ? [
-            { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.' },
-            { type: 'image_url', image_url: { url: imageUrl } }
-          ]
+          { type: 'text', text: prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.' },
+          { type: 'image_url', image_url: { url: imageUrl } }
+        ]
         : prompt + '\nÖNEMLİ: SADECE geçerli bir JSON formatında döndür. Açıklama metni veya ```json markdown bloğu ekleme.';
 
       const candidateModels = Array.from(new Set([
@@ -597,7 +608,7 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
     // Gelişmiş JSON Ayrıştırma ve Hata Ayıklama
     const extractJson = (raw) => {
       if (!raw || typeof raw !== 'string') return { hata: 'Yapay zekadan boş yanıt alındı.' };
-      
+
       // 1. Düşünme bloklarını (<think>...</think>) temizle
       let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       // 2. Markdown kod bloklarını temizle
@@ -619,7 +630,7 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
             try {
               const fixed = candidate.replace(/,\s*([}\]])/g, '$1');
               return JSON.parse(fixed);
-            } catch (e3) {}
+            } catch (e3) { }
           }
         }
 
@@ -633,7 +644,7 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
             try {
               const fixed = candidate.replace(/,\s*([}\]])/g, '$1');
               return JSON.parse(fixed);
-            } catch (e5) {}
+            } catch (e5) { }
           }
         }
 
@@ -667,27 +678,29 @@ router.post('/api/settings/:key', authMiddleware, async (req, res, next) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-// --- SMTP AYARLARI & MAIL GÖNDERİMİ ---
+// --- SMTP AYARLARI & MAIL GÖNDERİMİ (Yalnızca smtp_* anahtarlarını döndür / kaydet) ---
 router.get('/api/settings/smtp', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
-      sql: 'SELECT setting_key, setting_value FROM company_settings WHERE company_id = ?',
+      sql: "SELECT setting_key, setting_value FROM company_settings WHERE company_id = ? AND setting_key LIKE 'smtp_%'",
       args: [req.user.companyId]
     });
-    
-    let settings = {};
+
+    const settings = {};
     rs.rows.forEach(r => { settings[r.setting_key] = r.setting_value; });
     res.json({ success: true, settings });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 router.post('/api/settings/smtp', authMiddleware, async (req, res) => {
-  const settings = req.body; // { smtp_host: '...', smtp_user: '...' } vb.
+  const settings = req.body || {};
   try {
-    const stmts = Object.keys(settings).map(key => ({
-      sql: 'INSERT INTO company_settings (company_id, setting_key, setting_value) VALUES (?, ?, ?) ON CONFLICT(company_id, setting_key) DO UPDATE SET setting_value=excluded.setting_value',
-      args: [req.user.companyId, key, settings[key]]
-    }));
+    const stmts = Object.keys(settings)
+      .filter(key => key.startsWith('smtp_'))
+      .map(key => ({
+        sql: 'INSERT INTO company_settings (company_id, setting_key, setting_value) VALUES (?, ?, ?) ON CONFLICT(company_id, setting_key) DO UPDATE SET setting_value=excluded.setting_value',
+        args: [req.user.companyId, key, settings[key]]
+      }));
     if (stmts.length > 0) {
       await client.batch(stmts, "write");
     }
@@ -701,14 +714,14 @@ router.get('/api/company/folders', authMiddleware, async (req, res) => {
   try {
     let sql = 'SELECT * FROM company_folders WHERE company_id = ?';
     let args = [req.user.companyId || 1];
-    
+
     if (parentId && parentId !== 'null' && parentId !== 'undefined') {
       sql += ' AND parent_id = ?';
       args.push(parentId);
     } else {
       sql += ' AND parent_id IS NULL';
     }
-    
+
     sql += ' ORDER BY name ASC';
     const rs = await client.execute({ sql, args });
     res.json({ success: true, data: rs.rows });
@@ -721,7 +734,7 @@ router.get('/api/company/folders', authMiddleware, async (req, res) => {
 router.post('/api/company/folders', authMiddleware, async (req, res) => {
   const { name, parentId } = req.body;
   if (!name) return res.status(400).json({ success: false, message: 'Klasör adı zorunludur' });
-  
+
   try {
     const rs = await client.execute({
       sql: 'INSERT INTO company_folders (company_id, parent_id, name) VALUES (?, ?, ?)',
@@ -752,14 +765,14 @@ router.get('/api/company/files', authMiddleware, async (req, res) => {
   try {
     let sql = 'SELECT id, company_id, folder_id, name, size, type, created_at FROM company_files WHERE company_id = ?';
     let args = [req.user.companyId || 1];
-    
+
     if (folderId && folderId !== 'null' && folderId !== 'undefined') {
       sql += ' AND folder_id = ?';
       args.push(folderId);
     } else {
       sql += ' AND folder_id IS NULL';
     }
-    
+
     sql += ' ORDER BY name ASC';
     const rs = await client.execute({ sql, args });
     res.json({ success: true, data: rs.rows });
@@ -772,7 +785,7 @@ router.get('/api/company/files', authMiddleware, async (req, res) => {
 router.post('/api/company/files', authMiddleware, async (req, res) => {
   const { name, size, type, file_data, folderId } = req.body;
   if (!name || !file_data) return res.status(400).json({ success: false, message: 'Dosya adı ve içeriği zorunludur' });
-  
+
   try {
     const rs = await client.execute({
       sql: 'INSERT INTO company_files (company_id, folder_id, name, size, type, file_data) VALUES (?, ?, ?, ?, ?, ?)',
@@ -804,11 +817,11 @@ router.get('/api/company/files/download/:id', authMiddleware, async (req, res) =
       sql: 'SELECT file_data, name, type FROM company_files WHERE id = ? AND company_id = ?',
       args: [req.params.id || null, req.user.companyId || 1]
     });
-    
+
     if (rs.rows.length === 0) return res.status(404).json({ success: false, message: 'Dosya bulunamadı' });
-    
-    res.json({ 
-      success: true, 
+
+    res.json({
+      success: true,
       file_data: rs.rows[0].file_data,
       name: rs.rows[0].name,
       type: rs.rows[0].type
@@ -818,11 +831,18 @@ router.get('/api/company/files/download/:id', authMiddleware, async (req, res) =
   }
 });
 
-router.get('/api/download/:filename', (req, res) => {
-  const fileName = req.params.filename;
-  const filePath = path.join(uploadsDir, fileName);
+router.get('/api/download/:filename', authMiddleware, (req, res) => {
+  const safeName = path.basename(String(req.params.filename || ''));
+  if (!safeName || safeName === '.' || safeName === '..') {
+    return res.status(400).json({ success: false, message: 'Geçersiz dosya adı.' });
+  }
+  const baseDir = path.resolve(uploadsDir);
+  const filePath = path.resolve(baseDir, safeName);
+  if (!filePath.startsWith(baseDir + path.sep)) {
+    return res.status(403).json({ success: false, message: 'Erişim reddedildi.' });
+  }
   if (fs.existsSync(filePath)) {
-    res.download(filePath, fileName);
+    res.download(filePath, safeName);
   } else {
     res.status(404).json({ success: false, message: 'Dosya bulunamadı.' });
   }
@@ -845,7 +865,7 @@ router.get('/api/yapay-zeka-kurallari', authMiddleware, async (req, res) => {
 router.post('/api/yapay-zeka-kurallari', authMiddleware, async (req, res) => {
   try {
     const { kural_tipi, kural_adi, anahtar_kelime, muhasebe_kodu, upsert } = req.body;
-    
+
     const checkResult = await client.execute({
       sql: 'SELECT id, muhasebe_kodu FROM yapay_zeka_kurallari WHERE company_id = ? AND kural_tipi = ? AND LOWER(anahtar_kelime) = LOWER(?)',
       args: [req.user.companyId, n(kural_tipi), n(anahtar_kelime)]
@@ -890,16 +910,16 @@ router.delete('/api/yapay-zeka-kurallari/:id', authMiddleware, async (req, res) 
 router.post('/api/ai/learn', authMiddleware, async (req, res) => {
   try {
     const { muavinBase64, muavinFileName, faturalarBase64, faturalarFileName, kuralTipi } = req.body;
-    
+
     // AI API Keys
     const rsSettings = await client.execute({
       sql: "SELECT setting_key, setting_value FROM company_settings WHERE company_id = ? AND setting_key IN ('gemini_api_key', 'gemini_model')",
       args: [req.user.companyId]
     });
-    
+
     let apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
     let aiModel = 'gemini-2.5-flash'; // Better for large context
-    
+
     rsSettings.rows.forEach(r => {
       if (r.setting_key === 'gemini_api_key') apiKey = r.setting_value || apiKey;
       if (r.setting_key === 'gemini_model' && r.setting_value) aiModel = r.setting_value;
@@ -925,7 +945,7 @@ router.post('/api/ai/learn', authMiddleware, async (req, res) => {
     const faturalarText = decodePayload(faturalarBase64).substring(0, 500000);
 
     // Here we construct a prompt and attach the data
-    const kuralOzelTalimat = kuralTipi === 'fatura' 
+    const kuralOzelTalimat = kuralTipi === 'fatura'
       ? "ÖNEMLİ: Şuan FATURA/FİŞ kuralları oluşturuyorsun. Lütfen muavin defterdeki banka para transferlerini (EFT, Havale, 102 banka hesapları) KURAL OLARAK ÖNERME. Onun yerine satıcı firma ünvanlarına, masraf kalemlerine ve alış/satış faturalarına odaklan."
       : "ÖNEMLİ: Şuan BANKA kuralları oluşturuyorsun. Lütfen sadece banka hesap özetindeki veya muavindeki banka hareketleri, POS işlemleri, komisyonlar ve para transferleri için kurallar oluştur.";
 
@@ -956,7 +976,7 @@ ${faturalarText}
 `;
 
     const safeModelName = aiModel.trim();
-    
+
     const geminiRes = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${safeModelName}:generateContent?key=${apiKey.trim()}`, {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.3 }
@@ -968,7 +988,7 @@ ${faturalarText}
     if (jsonMatch) {
       try {
         rules = JSON.parse(jsonMatch[0]);
-      } catch(e) {}
+      } catch (e) { }
     }
 
     res.json({ success: true, rules });

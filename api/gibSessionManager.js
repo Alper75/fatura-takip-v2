@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+
+const hashPwd = (pwd) => crypto.createHash('sha256').update(String(pwd || '')).digest('hex');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +40,7 @@ class GibSessionManager {
               lastUsed: item.lastUsed || now,
               env: item.env || 'PROD',
               username: item.username || '',
+              pwdHash: item.pwdHash || null,
               timer: null
             });
           }
@@ -56,7 +60,8 @@ class GibSessionManager {
           createdAt: item.createdAt,
           lastUsed: item.lastUsed,
           env: item.env,
-          username: item.username
+          username: item.username,
+          pwdHash: item.pwdHash || null
         };
       }
       fs.writeFileSync(CACHE_FILE, JSON.stringify(serializable, null, 2), 'utf8');
@@ -102,8 +107,15 @@ class GibSessionManager {
     const existing = this.sessions.get(key);
     const now = Date.now();
 
-    // 1. Zaten geçerli, aktif ve 10 dakikadan taze bir token varsa doğrudan kullan
-    if (existing && existing.token && (now - existing.createdAt < 10 * 60 * 1000)) {
+    // 1. Zaten geçerli, aktif, şifre özeti eşleşen ve 10 dakikadan taze bir token varsa doğrudan kullan
+    const incomingPwdHash = hashPwd(password);
+    if (
+      existing &&
+      existing.token &&
+      existing.pwdHash &&
+      existing.pwdHash === incomingPwdHash &&
+      (now - existing.createdAt < 10 * 60 * 1000)
+    ) {
       existing.lastUsed = now;
       this.scheduleAutoLogout(client, key, cleanUser, existing.token, env);
       this.saveToDisk();
@@ -116,11 +128,11 @@ class GibSessionManager {
       token = await client.getToken(cleanUser, password);
     } catch (err) {
       const msg = String(err.message || '').toLowerCase();
-      const isSessionConflict = msg.includes('güvenli çıkış') || 
-                                msg.includes('birden fazla giriş') || 
-                                msg.includes('açık oturum') || 
-                                msg.includes('daha önce') ||
-                                msg.includes('oturum bulunmaktadır');
+      const isSessionConflict = msg.includes('güvenli çıkış') ||
+        msg.includes('birden fazla giriş') ||
+        msg.includes('açık oturum') ||
+        msg.includes('daha önce') ||
+        msg.includes('oturum bulunmaktadır');
 
       if (isSessionConflict) {
         console.warn(`[GibSessionManager] ${cleanUser} için oturum kilitli! Otomatik güvenli çıkış deneniyor...`);
@@ -155,6 +167,7 @@ class GibSessionManager {
       lastUsed: now,
       env,
       username: cleanUser,
+      pwdHash: incomingPwdHash,
       timer: null
     });
     this.scheduleAutoLogout(client, key, cleanUser, token, env);
@@ -169,10 +182,10 @@ class GibSessionManager {
   async forceLogout(client, username, env = 'PROD', explicitToken = null) {
     const cleanUser = String(username || '').trim();
     const key = this.getKey(env, cleanUser);
-    
+
     // 1. Önce hafızadaki anahtardan ara
     let existing = this.sessions.get(key);
-    
+
     // 2. Bulunamazsa diskteki güncel önbelleği yükleyip tekrar kontrol et
     if (!existing) {
       this.loadFromDisk();
@@ -220,8 +233,8 @@ class GibSessionManager {
     return {
       success: true,
       loggedOut,
-      message: loggedOut 
-        ? 'GİB portalından güvenli çıkış başarıyla tamamlandı. Oturum kapatıldı.' 
+      message: loggedOut
+        ? 'GİB portalından güvenli çıkış başarıyla tamamlandı. Oturum kapatıldı.'
         : 'Sistemdeki açık oturum kaydı temizlendi.'
     };
   }

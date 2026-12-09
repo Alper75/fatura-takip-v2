@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -71,8 +71,9 @@ const CLASSIFICATION_KEYWORDS: Record<string, IslemTuru> = {
 };
 
 export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploadProps) {
-  const { apiFetch, cariler, bankaHesaplari, addCariHareket, masrafKurallari, lucaAccounts, giderKategorileri } = useApp();
+  const { apiFetch, cariler, cariHareketler, bankaHesaplari, addCariHareketBulk, masrafKurallari, lucaAccounts, giderKategorileri } = useApp();
   const [satirlar, setSatirlar] = useState<EkstreSatiri[]>([]);
+  const [aiBankaKurallari, setAiBankaKurallari] = useState<Array<{ anahtar_kelime: string; muhasebe_kodu: string; kategori?: string }>>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingMessage, setProcessingMessage] = useState('');
   const [isDragging, setIsDragging] = useState(false);
@@ -81,6 +82,18 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const banka = bankaHesaplari.find(b => b.id === bankaId);
+
+  // Akıllı Öğrenme sayfasından tanımlanan Banka Ekstre Kurallarını (kural_tipi === 'banka') yükle
+  useEffect(() => {
+    if (!isOpen) return;
+    apiFetch('/api/yapay-zeka-kurallari')
+      .then((res: any) => {
+        if (res?.success && Array.isArray(res.kurallar)) {
+          setAiBankaKurallari(res.kurallar.filter((k: any) => k.kural_tipi === 'banka' && k.anahtar_kelime && k.muhasebe_kodu));
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, apiFetch]);
 
   const normalizeString = (str: any) => {
     if (str === null || str === undefined) return '';
@@ -106,7 +119,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     const cleanDesc = normalizeString(aciklama);
     const trUpperDesc = aciklama.toLocaleUpperCase('tr-TR');
     
-    // 0. Akıllı Kurallar (Masraf Kuralları) Kontrolü (En Yüksek Öncelik)
+    // 0. Akıllı Kurallar (Masraf Kuralları + Akıllı Öğrenme Banka Kuralları) Kontrolü (En Yüksek Öncelik)
     for (const kural of masrafKurallari) {
       const keyword = (kural.anahtarKelime || '').toLocaleUpperCase('tr-TR');
       if (keyword && trUpperDesc.includes(keyword)) {
@@ -124,6 +137,32 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
           cariId: null,
           kategoriId: kural.kategoriId,
           muhasebeKodu: muhKodu
+        };
+      }
+    }
+
+    for (const aiRule of aiBankaKurallari) {
+      const kw = String(aiRule.anahtar_kelime || '').toLocaleUpperCase('tr-TR').trim();
+      if (kw && trUpperDesc.includes(kw)) {
+        const code = String(aiRule.muhasebe_kodu || '').trim();
+        let tur: IslemTuru = tip === 'alacak' ? 'tahsilat' : 'odeme';
+        if (code.startsWith('770') || code.startsWith('760')) tur = 'genel_gider';
+        else if (code.startsWith('780')) tur = 'banka_masrafi';
+        else if (code.startsWith('335')) tur = 'maas_odemesi';
+        else if (code.startsWith('360')) tur = 'vergi_kdv';
+        else if (code.startsWith('361')) tur = 'ssk_odemesi';
+        else if (code.startsWith('300') || code.startsWith('309')) tur = 'kredi_karti_odemesi';
+        else if (code.startsWith('102')) {
+          const matchedBank = bankaHesaplari.find(b => b.id !== bankaId && b.muhasebeKodu && b.muhasebeKodu.trim() === code);
+          if (matchedBank) {
+            return { tur: 'transfer', cariId: null, transferBankaId: matchedBank.id, muhasebeKodu: code };
+          }
+        }
+        const matchedCariByCode = cariler.find(c => c.muhasebeKodu && c.muhasebeKodu.trim() === code);
+        return {
+          tur,
+          cariId: matchedCariByCode?.id || null,
+          muhasebeKodu: code
         };
       }
     }
@@ -711,144 +750,220 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     return dateStr;
   };
 
-  const handleConfirm = (sendToLuca = false) => {
-    const payloadRows: any[] = [];
-    satirlar.forEach(s => {
-      // Hedef transfer bankasını tespit et
-      const targetBank = bankaHesaplari.find(b => 
-        b.id !== bankaId && (
-          b.id === s.transferBankaId || 
-          (s.muhasebeKodu && b.muhasebeKodu && b.muhasebeKodu.trim() === s.muhasebeKodu.trim())
-        )
-      );
+  const ensureForeignRatesLoaded = async (rows: EkstreSatiri[]): Promise<EkstreSatiri[]> => {
+    if (!banka || banka.dovizTuru === 'TRY') return rows;
+    const missingDates = Array.from(
+      new Set(rows.filter(r => (Number(r.dovizTutar) || 0) > 0 && (!r.tutar || r.tutar <= 0)).map(r => r.tarih))
+    );
+    if (missingDates.length === 0) return rows;
 
-      const isTransfer = s.önerilenTur === 'transfer' || !!targetBank;
-      const isSourceGiris = s.tip === 'alacak' || s.önerilenTur === 'tahsilat';
-      const sourceDirection = isSourceGiris ? 'GELEN' : 'GİDEN';
-      const cleanDesc = (s.aciklama || '').replace(/\[.*?TRANSFER\]/gi, '').trim();
+    const ratesByDate: Record<string, number> = {};
+    for (const d of missingDates) {
+      try {
+        const data = await apiFetch(`/api/kur?date=${d}`);
+        const rateObj = data?.rates?.[banka.dovizTuru];
+        const kurVal = Number(rateObj?.ForexBuying || rateObj?.ForexSelling || 0);
+        if (kurVal > 0) ratesByDate[d] = kurVal;
+      } catch {}
+    }
 
-      const finalAciklama = isTransfer 
-        ? `${cleanDesc} [${sourceDirection} TRANSFER]`
-        : s.aciklama;
+    return rows.map(r => {
+      if ((Number(r.dovizTutar) || 0) > 0 && (!r.tutar || r.tutar <= 0)) {
+        const kur = ratesByDate[r.tarih] || r.dovizKuru || 0;
+        if (kur > 0) {
+          return {
+            ...r,
+            dovizKuru: kur,
+            tutar: parseFloat((Number(r.dovizTutar) * kur).toFixed(2))
+          };
+        }
+      }
+      return r;
+    });
+  };
 
-      const transferGroupId = isTransfer ? 'trf_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6) : null;
+  const handleConfirm = async (sendToLuca = false) => {
+    if (satirlar.length === 0 || isProcessing) return;
+    setIsProcessing(true);
+    setProcessingMessage('Ekstre hareketleri kaydediliyor...');
 
-      // 1. Kaynak Banka Hareketi
-      addCariHareket({
-        cariId: s.eslesenCariId || (s.önerilenTur === 'tahsilat' || s.önerilenTur === 'odeme' ? 'genel-cari' : 'sistem'),
-        tarih: s.tarih,
-        islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
-        tutar: s.tutar,
-        aciklama: finalAciklama,
-        bankaId: bankaId,
-        muhasebeKodu: s.muhasebeKodu || targetBank?.muhasebeKodu,
-        kategoriId: s.kategoriId,
-        bagliFaturaId: transferGroupId,
-        dovizTuru: s.dovizTuru as any,
-        dovizTutar: s.dovizTutar,
-        dovizKuru: s.dovizKuru
-      });
+    try {
+      const effectiveRows = await ensureForeignRatesLoaded(satirlar);
+      const payloadRows: any[] = [];
+      const bulkItems: any[] = [];
 
-      // 2. Hedef Banka Karşı Bacak Hareketi (Virman - Karşı hesaba da giriş/çıkış oluşturulur)
-      if (isTransfer && targetBank) {
-        const counterpartGiris = !isSourceGiris;
-        const counterpartDirection = counterpartGiris ? 'GELEN' : 'GİDEN';
-        const counterpartDesc = `${banka?.hesapAdi || 'Banka'} Transferi: ${cleanDesc} [${counterpartDirection} TRANSFER]`;
+      effectiveRows.forEach((s) => {
+        const targetBank = bankaHesaplari.find(b =>
+          b.id !== bankaId && (
+            b.id === s.transferBankaId ||
+            (s.muhasebeKodu && b.muhasebeKodu && b.muhasebeKodu.trim() === s.muhasebeKodu.trim())
+          )
+        );
 
-        addCariHareket({
-          cariId: 'sistem',
+        const isTransfer = s.önerilenTur === 'transfer' || !!targetBank;
+        const isSourceGiris = s.tip === 'alacak' || s.önerilenTur === 'tahsilat';
+        const sourceDirection = isSourceGiris ? 'GELEN' : 'GİDEN';
+        const cleanDesc = (s.aciklama || '').replace(/\[.*?TRANSFER\]/gi, '').trim();
+
+        const finalAciklama = isTransfer
+          ? `${cleanDesc} [${sourceDirection} TRANSFER]`
+          : s.aciklama;
+
+        const transferGroupId = isTransfer ? 'trf_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6) : null;
+
+        // 1. Kaynak Banka Hareketi
+        bulkItems.push({
+          cariId: s.eslesenCariId || (s.önerilenTur === 'tahsilat' || s.önerilenTur === 'odeme' ? 'genel-cari' : 'sistem'),
           tarih: s.tarih,
-          islemTuru: 'transfer',
+          islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
           tutar: s.tutar,
-          aciklama: counterpartDesc,
-          bankaId: targetBank.id,
-          muhasebeKodu: banka?.muhasebeKodu || '', // Karşı bankada kaynak bankanın kodu yer alır
+          aciklama: finalAciklama,
+          bankaId: bankaId,
+          muhasebeKodu: s.muhasebeKodu || targetBank?.muhasebeKodu,
           kategoriId: s.kategoriId,
           bagliFaturaId: transferGroupId,
-          dovizTuru: (targetBank.dovizTuru || s.dovizTuru) as any,
+          dovizTuru: (s.dovizTuru || banka?.dovizTuru || 'TRY') as any,
           dovizTutar: s.dovizTutar,
           dovizKuru: s.dovizKuru
         });
-      }
 
-      if (sendToLuca) {
-        const cari = cariler.find(c => c.id === s.eslesenCariId);
-        const formattedTarih = formatDateForLuca(s.tarih);
-        const cleanLucaAciklama = (finalAciklama || '')
-          .replace(/[\r\n\t]/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .substring(0, 50);
+        // 2. Hedef Banka Karşı Bacak Hareketi (Virman)
+        // ÖNEMLİ: Eğer hedef bankanın kendi ekstresi daha önce yüklenmiş ve aynı gün ters yönlü karşılık hareketi zaten varsa
+        // sentetik 2. bir karşı bacak üretme (4 bacaklı çift virman hatasını önler).
+        if (isTransfer && targetBank) {
+          const counterpartGiris = !isSourceGiris;
+          const counterpartDirection = counterpartGiris ? 'GELEN' : 'GİDEN';
+          const targetCurr = targetBank.dovizTuru || 'TRY';
+          const sourceCurr = s.dovizTuru || banka?.dovizTuru || 'TRY';
 
-        payloadRows.push(
-          {
-            tarih: formattedTarih,
-            evrakNo: '',
-            aciklama: cleanLucaAciklama,
-            tutar: s.tutar,
-            tur: isSourceGiris ? 'alacak' : 'borc',
-            islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
-            banka: banka?.hesapAdi || '',
-            cari: cari?.unvan || (targetBank ? targetBank.hesapAdi : ''),
-            cariUnvan: cari?.unvan || '',
-            vknTckn: cari?.vknTckn || '',
-            vergiDairesi: (cari as any)?.vergiDairesi || '',
-            muhasebeKodu: s.muhasebeKodu || targetBank?.muhasebeKodu || '',
-            dovizTuru: s.dovizTuru,
-            dovizTutar: s.dovizTutar,
-            dovizKuru: s.dovizKuru
-          },
-          {
-            tarih: formattedTarih,
-            evrakNo: '',
-            aciklama: cleanLucaAciklama,
-            tutar: s.tutar,
-            tur: isSourceGiris ? 'borc' : 'alacak',
-            islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
-            banka: banka?.hesapAdi || '',
-            cari: cari?.unvan || (targetBank ? targetBank.hesapAdi : ''),
-            muhasebeKodu: banka?.muhasebeKodu || '',
-            dovizTuru: s.dovizTuru,
-            dovizTutar: s.dovizTutar,
-            dovizKuru: s.dovizKuru
+          const alreadyExistsOnTarget = cariHareketler.some(existing => {
+            if (existing.bankaId !== targetBank.id || existing.tarih !== s.tarih) return false;
+            const exIsGiris = existing.islemTuru === 'transfer'
+              ? String(existing.aciklama || '').toUpperCase().includes('GELEN')
+              : ['tahsilat', 'diger_gelir', 'satis_faturasi'].includes(existing.islemTuru);
+            if (exIsGiris !== counterpartGiris) return false;
+
+            if (targetCurr === sourceCurr && targetCurr !== 'TRY' && s.dovizTutar && existing.dovizTutar) {
+              return Math.abs(Number(existing.dovizTutar) - Number(s.dovizTutar)) <= 0.50;
+            }
+            return s.tutar > 0 && Math.abs((Number(existing.tutar) || 0) - s.tutar) <= 1.0;
+          });
+
+          if (!alreadyExistsOnTarget) {
+            const counterpartDesc = `${banka?.hesapAdi || 'Banka'} Transferi: ${cleanDesc} [${counterpartDirection} TRANSFER]`;
+            // Farklı döviz cinsi (ör. USD -> TRY) transferlerde hedef TRY bankasına USD dovizTutar kopyalanmaz!
+            const counterDovizTutar = targetCurr === 'TRY'
+              ? undefined
+              : (targetCurr === sourceCurr ? s.dovizTutar : undefined);
+            const counterDovizKuru = targetCurr === 'TRY'
+              ? undefined
+              : (targetCurr === sourceCurr ? s.dovizKuru : undefined);
+
+            bulkItems.push({
+              cariId: 'sistem',
+              tarih: s.tarih,
+              islemTuru: 'transfer',
+              tutar: s.tutar,
+              aciklama: counterpartDesc,
+              bankaId: targetBank.id,
+              muhasebeKodu: banka?.muhasebeKodu || '',
+              kategoriId: s.kategoriId,
+              bagliFaturaId: transferGroupId,
+              dovizTuru: targetCurr as any,
+              dovizTutar: counterDovizTutar,
+              dovizKuru: counterDovizKuru
+            });
           }
-        );
-      }
-    });
+        }
 
-    if (sendToLuca && payloadRows.length > 0) {
-      const transferPayload = {
-        isIsletme: false,
-        bankTransactions: payloadRows,
-        mahsupRows: payloadRows,
-        count: satirlar.length
-      };
+        if (sendToLuca) {
+          const cari = cariler.find(c => c.id === s.eslesenCariId);
+          const formattedTarih = formatDateForLuca(s.tarih);
+          const cleanLucaAciklama = (finalAciklama || '')
+            .replace(/[\r\n\t]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .substring(0, 50);
 
-      try {
-        localStorage.setItem('fatura_app_luca_banka', JSON.stringify(payloadRows));
-        localStorage.setItem('fatura_app_luca_mahsup', JSON.stringify(payloadRows));
-        localStorage.setItem('fatura_app_luca_data', JSON.stringify(transferPayload));
-        localStorage.setItem('transferData', JSON.stringify(transferPayload));
-      } catch (e) {
-        console.error('LocalStorage transfer error:', e);
-      }
-
-      window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', { detail: transferPayload }));
-      document.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', { detail: transferPayload }));
-      window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_DATA', { detail: transferPayload }));
-      window.postMessage({ type: 'FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', detail: transferPayload, data: transferPayload }, '*');
-      window.postMessage({ type: 'FATURA_APP_LUCA_DATA', detail: transferPayload, data: transferPayload }, '*');
-
-      toast.success(`${satirlar.length} hareket kaydedildi ve Luca eklentisine gönderildi!`, {
-        description: 'Luca eklentisi açık ise Banka / Mahsup kuyruğundan aktarabilirsiniz.'
+          payloadRows.push(
+            {
+              tarih: formattedTarih,
+              evrakNo: '',
+              aciklama: cleanLucaAciklama,
+              tutar: s.tutar,
+              tur: isSourceGiris ? 'alacak' : 'borc',
+              islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
+              banka: banka?.hesapAdi || '',
+              cari: cari?.unvan || (targetBank ? targetBank.hesapAdi : ''),
+              cariUnvan: cari?.unvan || '',
+              vknTckn: cari?.vknTckn || '',
+              vergiDairesi: (cari as any)?.vergiDairesi || '',
+              muhasebeKodu: s.muhasebeKodu || targetBank?.muhasebeKodu || '',
+              dovizTuru: s.dovizTuru,
+              dovizTutar: s.dovizTutar,
+              dovizKuru: s.dovizKuru
+            },
+            {
+              tarih: formattedTarih,
+              evrakNo: '',
+              aciklama: cleanLucaAciklama,
+              tutar: s.tutar,
+              tur: isSourceGiris ? 'borc' : 'alacak',
+              islemTuru: isTransfer ? 'transfer' : s.önerilenTur,
+              banka: banka?.hesapAdi || '',
+              cari: cari?.unvan || (targetBank ? targetBank.hesapAdi : ''),
+              muhasebeKodu: banka?.muhasebeKodu || '',
+              dovizTuru: s.dovizTuru,
+              dovizTutar: s.dovizTutar,
+              dovizKuru: s.dovizKuru
+            }
+          );
+        }
       });
-    } else {
-      toast.success('Banka ekstresi başarıyla işlendi.');
-    }
 
-    onClose();
-    setSatirlar([]);
-    setVisibleCount(50);
+      const bulkRes = await addCariHareketBulk(bulkItems, { deduplicate: true });
+      const skipNote = bulkRes.skippedCount > 0 ? ` (${bulkRes.skippedCount} mükerrer satır atlandı)` : '';
+
+      if (sendToLuca && payloadRows.length > 0) {
+        const transferPayload = {
+          isIsletme: false,
+          bankTransactions: payloadRows,
+          mahsupRows: payloadRows,
+          count: effectiveRows.length
+        };
+
+        try {
+          localStorage.setItem('fatura_app_luca_banka', JSON.stringify(payloadRows));
+          localStorage.setItem('fatura_app_luca_mahsup', JSON.stringify(payloadRows));
+          localStorage.setItem('fatura_app_luca_data', JSON.stringify(transferPayload));
+          localStorage.setItem('transferData', JSON.stringify(transferPayload));
+        } catch (e) {
+          console.error('LocalStorage transfer error:', e);
+        }
+
+        window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', { detail: transferPayload }));
+        document.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', { detail: transferPayload }));
+        window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_DATA', { detail: transferPayload }));
+        window.postMessage({ type: 'FATURA_APP_LUCA_SEND_BANKA_HAREKETLERI', detail: transferPayload, data: transferPayload }, '*');
+        window.postMessage({ type: 'FATURA_APP_LUCA_DATA', detail: transferPayload, data: transferPayload }, '*');
+
+        toast.success(`${bulkRes.insertedCount} hareket kaydedildi ve Luca eklentisine gönderildi!${skipNote}`, {
+          description: 'Luca eklentisi açık ise Banka / Mahsup kuyruğundan aktarabilirsiniz.'
+        });
+      } else {
+        toast.success(`${bulkRes.insertedCount} banka hareketi başarıyla kaydedildi.${skipNote}`);
+      }
+
+      onClose();
+      setSatirlar([]);
+      setVisibleCount(50);
+    } catch (err: any) {
+      console.error('Ekstre toplu kayıt hatası:', err);
+      toast.error(err?.message || 'Ekstre hareketleri kaydedilirken hata oluştu.');
+    } finally {
+      setIsProcessing(false);
+      setProcessingMessage('');
+    }
   };
 
   const fetchKurlar = async () => {

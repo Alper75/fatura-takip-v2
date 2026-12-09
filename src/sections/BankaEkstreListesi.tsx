@@ -90,6 +90,7 @@ export function BankaEkstreListesi() {
     alisFaturalari,
     satisFaturalari,
     deleteCariHareket, 
+    deleteCariHareketBulk,
     updateCariHareket,
     addCariHareket,
     giderKategorileri,
@@ -385,10 +386,10 @@ export function BankaEkstreListesi() {
   };
 
   const handleBulkDelete = async () => {
-    for (const id of selectedHareketIds) {
-      deleteCariHareket(id);
-    }
-    toast.success(`${selectedHareketIds.length} hareket başarıyla silindi.`);
+    const count = selectedHareketIds.length;
+    if (count === 0) return;
+    await deleteCariHareketBulk(selectedHareketIds);
+    toast.success(`${count} hareket başarıyla silindi.`);
     setSelectedHareketIds([]);
   };
 

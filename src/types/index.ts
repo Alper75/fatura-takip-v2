@@ -40,10 +40,12 @@ export interface SatisFatura {
   gibUuid?: string;
   lucaTransferredAt?: string | null;
   durum?: string;
+  faturaTipi?: string;
   paraBirimi?: string;
   dovizTuru?: string;
   dovizKuru?: number;
   dovizTutar?: number;
+  dovizTutari?: number;
 }
 
 export interface SatisFaturaFormData {
@@ -68,6 +70,10 @@ export interface SatisFaturaFormData {
   // Stok Entegrasyonu
   urunId?: string;
   depoId?: string;
+  faturaTipi?: string;
+  paraBirimi?: string;
+  dovizKuru?: number;
+  dovizTutar?: number;
 }
 
 // ==================== CARİ KART ====================
@@ -151,10 +157,12 @@ export interface AlisFatura {
   hasKkeg?: boolean;
   lucaTransferredAt?: string | null;
   durum?: string;
+  faturaTipi?: string;
   paraBirimi?: string;
   dovizTuru?: string;
   dovizKuru?: number;
   dovizTutar?: number;
+  dovizTutari?: number;
   telsizKullanimUcreti?: number;
 }
 
@@ -192,15 +200,18 @@ export interface AlisFaturaFormData {
   hasKkeg?: boolean;
   lucaTransferredAt?: string | null;
   durum?: string;
+  faturaTipi?: string;
+  vergiDetayJson?: string | null;
   paraBirimi?: string;
   dovizTuru?: string;
   dovizKuru?: number;
   dovizTutar?: number;
+  dovizTutari?: number;
   telsizKullanimUcreti?: number;
 }
 
 // ==================== CARİ HAREKET (Bakiye / Ekstre İşlemleri) ====================
-export type IslemTuru = 'satis_faturasi' | 'alis_faturasi' | 'tahsilat' | 'odeme' | 'cek_senet_alinan' | 'cek_senet_verilen' | 'vergi_kdv' | 'vergi_muhtasar' | 'vergi_gecici' | 'vergi_damga' | 'maas_odemesi' | 'kira_odemesi' | 'banka_masrafi' | 'ssk_odemesi' | 'genel_gider' | 'kredi_karti_odemesi' | 'transfer' | 'diger_gelir';
+export type IslemTuru = 'satis_faturasi' | 'alis_faturasi' | 'satis_iade' | 'alis_iade' | 'tahsilat' | 'odeme' | 'cek_senet_alinan' | 'cek_senet_verilen' | 'vergi_kdv' | 'vergi_muhtasar' | 'vergi_gecici' | 'vergi_damga' | 'maas_odemesi' | 'kira_odemesi' | 'banka_masrafi' | 'ssk_odemesi' | 'genel_gider' | 'kredi_karti_odemesi' | 'transfer' | 'diger_gelir';
 
 export interface CariHareket {
   id: string;
@@ -218,6 +229,7 @@ export interface CariHareket {
   dovizTuru?: 'TRY' | 'USD' | 'EUR';
   dovizTutar?: number;
   dovizKuru?: number;
+  islemHash?: string | null;
   lucaTransferredAt?: string | null;
 }
 

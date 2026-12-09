@@ -135,12 +135,29 @@ export function useFaturalar({
   }, []);
 
   const updateSatisFatura = useCallback(async (id: string, formData: SatisFaturaFormData) => {
-    const hesaplanan = calculateSatisFatura(formData);
-    setSatisFaturalari(prev => prev.map(f => f.id === id ? { 
-      ...f, 
+    const pre = formData as any;
+    const hesaplanan = (pre.matrah !== undefined && pre.matrah !== null && pre.matrah > 0)
+      ? {
+          matrah: pre.matrah,
+          kdvTutari: pre.kdvTutari,
+          tevkifatTutari: pre.tevkifatTutari || 0,
+          stopajTutari: pre.stopajTutari || 0,
+          toplamNet: pre.alinanUcretNet > 0
+            ? pre.alinanUcretNet
+            : (pre.matrah + (pre.kdvTutari || 0) - (pre.tevkifatTutari || 0) - (pre.stopajTutari || 0))
+        }
+      : calculateSatisFatura(formData);
+    const finalAlinanUcret = pre.alinanUcretNet > 0
+      ? pre.alinanUcretNet
+      : (hesaplanan.toplamNet > 0 ? hesaplanan.toplamNet : (parseFloat(formData.alinanUcret) || 0));
+    const roundedAlinan = Math.round(finalAlinanUcret * 100) / 100;
+
+    setSatisFaturalari(prev => prev.map(f => f.id === id ? {
+      ...f,
       faturaNo: formData.faturaNo,
       tcVkn: formData.tcVkn, ad: formData.ad, soyad: formData.soyad, adres: formData.adres,
-      kdvOrani: parseFloat(formData.kdvOrani) || 0, alinanUcret: parseFloat(formData.alinanUcret) || 0,
+      kdvOrani: formData.kdvOrani !== undefined && formData.kdvOrani !== '' ? parseFloat(formData.kdvOrani) : 0,
+      alinanUcret: roundedAlinan,
       matrah: hesaplanan.matrah || 0, kdvTutari: hesaplanan.kdvTutari || 0,
       tevkifatOrani: formData.tevkifatOrani || '0', tevkifatTutari: hesaplanan.tevkifatTutari || 0,
       tevkifatKodu: formData.tevkifatKodu || '',
@@ -150,28 +167,36 @@ export function useFaturalar({
       faturaTarihi: formData.faturaTarihi, cariId: formData.cariId,
       vadeTarihi: formData.vadeTarihi || null,
       aciklama: formData.aciklama,
-      stokKalemleri: (formData as any).stokKalemleri || f.stokKalemleri
+      stokKalemleri: pre.stokKalemleri || f.stokKalemleri
     } : f));
 
+    // Ön yüz cari hareket listesini de anlık senkronize et (sunucu da cari_hareketler tablosunu güncelliyor)
+    setCariHareketler(prev => prev.map(h =>
+      (h.bagliFaturaId === id && (h.islemTuru === 'satis_faturasi' || h.islemTuru === 'satis_iade'))
+        ? { ...h, cariId: formData.cariId || h.cariId, tarih: formData.faturaTarihi || h.tarih, tutar: roundedAlinan }
+        : h
+    ));
+
     try {
-      await apiFetch(`/api/satis-faturalari/${id}`, { 
-        method: 'PUT', 
+      await apiFetch(`/api/satis-faturalari/${id}`, {
+        method: 'PUT',
         body: JSON.stringify({
           faturaNo: formData.faturaNo,
           tcVkn: formData.tcVkn, ad: formData.ad, soyad: formData.soyad, adres: formData.adres,
-          kdvOrani: parseFloat(formData.kdvOrani), alinanUcret: parseFloat(formData.alinanUcret),
+          kdvOrani: formData.kdvOrani !== undefined && formData.kdvOrani !== '' ? parseFloat(formData.kdvOrani) : 0,
+          alinanUcret: roundedAlinan,
           matrah: hesaplanan.matrah, kdvTutari: hesaplanan.kdvTutari,
           tevkifatOrani: formData.tevkifatOrani, tevkifatTutari: hesaplanan.tevkifatTutari,
           tevkifatKodu: formData.tevkifatKodu,
           stopajOrani: formData.stopajOrani, stopajTutari: hesaplanan.stopajTutari,
           stopajKodu: formData.stopajKodu,
           muhasebeKodu: formData.muhasebeKodu,
-          faturaTarihi: formData.faturaTarihi, cariId: formData.cariId,
+          faturaTarihi: formData.faturaTarihi, cariId: formData.cariId || null,
           vadeTarihi: formData.vadeTarihi, aciklama: formData.aciklama,
-          stokKalemleri: (formData as any).stokKalemleri || [],
+          stokKalemleri: pre.stokKalemleri || [],
           urunId: formData.urunId,
           depoId: formData.depoId
-        }) 
+        })
       });
     } catch (e) {
       console.error('Satış fatura güncellenemedi:', e);
@@ -204,7 +229,10 @@ export function useFaturalar({
       ? { matrah: pre.matrah, kdvTutari: pre.kdvTutari, tevkifatTutari: pre.tevkifatTutari, stopajTutari: pre.stopajTutari }
       : calculateAlisFatura(formData);
 
-    const toplamTutarFinal = pre.toplamTutarNet > 0 ? pre.toplamTutarNet : hesaplanan.matrah + hesaplanan.kdvTutari - (hesaplanan.stopajTutari || 0) - (hesaplanan.tevkifatTutari || 0);
+    const oivVal = parseFloat(String(pre.oivTutari || '0')) || 0;
+    const toplamTutarFinal = pre.toplamTutarNet > 0
+      ? pre.toplamTutarNet
+      : (hesaplanan.matrah + hesaplanan.kdvTutari + oivVal - (hesaplanan.stopajTutari || 0) - (hesaplanan.tevkifatTutari || 0));
 
     const yeniFatura: AlisFatura = {
       id: 'a' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
@@ -212,8 +240,12 @@ export function useFaturalar({
       tedarikciAdi: formData.tedarikciAdi, tedarikciVkn: formData.tedarikciVkn,
       malHizmetAdi: formData.malHizmetAdi,
       toplamTutar: Math.round(toplamTutarFinal * 100) / 100,
-      kdvOrani: parseFloat(formData.kdvOrani) || 0, kdvTutari: hesaplanan.kdvTutari || 0, matrah: hesaplanan.matrah || 0,
+      kdvOrani: formData.kdvOrani !== undefined && formData.kdvOrani !== '' ? parseFloat(formData.kdvOrani) : 0,
+      kdvTutari: hesaplanan.kdvTutari || 0, matrah: hesaplanan.matrah || 0,
       kdv1: pre.kdv1 || 0, kdv10: pre.kdv10 || 0, kdv20: pre.kdv20 || 0,
+      oivTutari: oivVal,
+      vergiDetayJson: pre.vergiDetayJson || null,
+      faturaTipi: pre.faturaTipi || 'SATIS',
       tevkifatOrani: formData.tevkifatOrani || '0', tevkifatTutari: hesaplanan.tevkifatTutari || 0,
       stopajOrani: formData.stopajOrani || '0', stopajTutari: hesaplanan.stopajTutari || 0,
       muhasebeKodu: pre.muhasebeKodu || '',
@@ -315,6 +347,11 @@ export function useFaturalar({
     };
 
     setAlisFaturalari(prev => prev.map(f => f.id === id ? { ...f, ...mergedFatura } : f));
+    setCariHareketler(prev => prev.map(h =>
+      (h.bagliFaturaId === id && (h.islemTuru === 'alis_faturasi' || h.islemTuru === 'alis_iade'))
+        ? { ...h, cariId: mergedFatura.cariId || h.cariId, tarih: mergedFatura.faturaTarihi || h.tarih, tutar: mergedFatura.toplamTutar }
+        : h
+    ));
 
     try {
       const res = await apiFetch(`/api/alis-faturalari/${id}`, {
@@ -451,20 +488,22 @@ export function useFaturalar({
 
   // ==================== VERGI HESAPLAMA ====================
   const hesaplaGelirVergisi = (toplamMatrah: number): { oran: number; vergi: number } => {
+    if (toplamMatrah <= 0) return { oran: 15, vergi: 0 };
     let kalanMatrah = toplamMatrah;
     let toplamVergi = 0;
     let uygulananOran = 15;
+    let prevLimit = 0;
 
     for (const dilim of GELIR_VERGISI_DILIMLERI) {
       if (kalanMatrah <= 0) break;
 
-      const dilimMatrah = Math.min(kalanMatrah, dilim.limit === Infinity ? kalanMatrah : dilim.limit);
+      const dilimGenisligi = dilim.limit === Infinity ? kalanMatrah : Math.max(0, dilim.limit - prevLimit);
+      const dilimMatrah = Math.min(kalanMatrah, dilimGenisligi);
       toplamVergi += dilimMatrah * (dilim.oran / 100);
       uygulananOran = dilim.oran;
 
-      if (dilim.limit !== Infinity) {
-        kalanMatrah -= dilim.limit;
-      }
+      kalanMatrah -= dilimMatrah;
+      prevLimit = dilim.limit;
     }
 
     return {
@@ -475,6 +514,7 @@ export function useFaturalar({
 
   const getVergiRaporu = useCallback((yil: number, ay: number): VergiRaporu => {
     const ayAdi = AYLAR.find(a => a.value === ay)?.label || '';
+    const isIadeDoc = (f: any) => String(f.faturaTipi || '').toUpperCase() === 'IADE';
 
     // İlgili ay ve yıldaki satış faturaları
     const aylikSatislar = satisFaturalari.filter(f => {
@@ -492,57 +532,88 @@ export function useFaturalar({
       return parseInt(parts[0], 10) === yil && parseInt(parts[1], 10) === ay;
     });
 
-    const toplamSatisTevkifat = aylikSatislar.reduce((acc, f) => acc + (Number(f.tevkifatTutari) || 0), 0);
-    const toplamAlisTevkifat = aylikAlislar.reduce((acc, f) => acc + (Number(f.tevkifatTutari) || 0), 0);
-    const toplamSatisStopaj = aylikSatislar.reduce((acc, f) => acc + (Number(f.stopajTutari) || 0), 0);
-    const toplamAlisStopaj = aylikAlislar.reduce((acc, f) => acc + (Number(f.stopajTutari) || 0), 0);
+    const normalSatislar = aylikSatislar.filter(f => !isIadeDoc(f));
+    const iadeSatislar = aylikSatislar.filter(f => isIadeDoc(f));
+    const normalAlislar = aylikAlislar.filter(f => !isIadeDoc(f));
+    const iadeAlislar = aylikAlislar.filter(f => isIadeDoc(f));
+
+    const toplamSatisTevkifat = normalSatislar.reduce((acc, f) => acc + Math.abs(Number(f.tevkifatTutari) || 0), 0);
+    const toplamAlisTevkifat = normalAlislar.reduce((acc, f) => acc + Math.abs(Number(f.tevkifatTutari) || 0), 0);
+    const toplamSatisStopaj = normalSatislar.reduce((acc, f) => acc + Math.abs(Number(f.stopajTutari) || 0), 0)
+      - iadeSatislar.reduce((acc, f) => acc + Math.abs(Number(f.stopajTutari) || 0), 0);
+    const toplamAlisStopaj = normalAlislar.reduce((acc, f) => acc + Math.abs(Number(f.stopajTutari) || 0), 0)
+      - iadeAlislar.reduce((acc, f) => acc + Math.abs(Number(f.stopajTutari) || 0), 0);
+
     // Yalnızca KKEG olan ek vergiler (ÖİV / Telsiz); ÖTV/BTV ve Konaklama/Damga gider kısmı hariç
-    const toplamOivTutari = aylikAlislar.reduce((acc, f) => {
-      const oiv = Number(f.oivTutari) || 0;
+    const toplamOivTutari = normalAlislar.reduce((acc, f) => {
+      const oiv = Math.abs(Number(f.oivTutari) || 0);
       const gidereEk = Math.min(oiv, Math.max(0, Number(f.otvTutari) || 0) + Math.max(0, Number(f.konaklamaVergisi) || 0));
       return acc + Math.max(0, oiv - gidereEk);
     }, 0);
-    const aylikSatisMatrah = aylikSatislar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0);
-    const aylikAlisMatrah = aylikAlislar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0);
 
-    // Oran Bazlı (%1, %10, %20) KDV-1 Beyanname Mutabakat Dağılımı
+    const aylikSatisMatrah = normalSatislar.reduce((acc, f) => acc + Math.abs(Number(f.matrah) || 0), 0)
+      - iadeSatislar.reduce((acc, f) => acc + Math.abs(Number(f.matrah) || 0), 0);
+    const aylikAlisMatrah = normalAlislar.reduce((acc, f) => acc + Math.abs(Number(f.matrah) || 0), 0)
+      - iadeAlislar.reduce((acc, f) => acc + Math.abs(Number(f.matrah) || 0), 0);
+
+    // Oran Bazlı (%1, %10, %20) KDV-1 Beyanname Mutabakat Dağılımı (%0 KDV istisna faturalar %20 dilimine yığılmaz!)
     const buckets: Record<number, { satisMatrah: number; satisKdv: number; alisMatrah: number; alisKdv: number }> = {
       1: { satisMatrah: 0, satisKdv: 0, alisMatrah: 0, alisKdv: 0 },
       10: { satisMatrah: 0, satisKdv: 0, alisMatrah: 0, alisKdv: 0 },
       20: { satisMatrah: 0, satisKdv: 0, alisMatrah: 0, alisKdv: 0 }
     };
+    const parseBucketRate = (raw: any): 0 | 1 | 10 | 20 => {
+      const n = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : 20;
+      if (!Number.isFinite(n)) return 20;
+      if (n === 0) return 0;
+      if (n === 1) return 1;
+      if (n === 8 || n === 10) return 10;
+      return 20;
+    };
 
     aylikSatislar.forEach(f => {
-      const oranRaw = Number(f.kdvOrani) || 20;
-      const key = oranRaw === 1 ? 1 : (oranRaw === 8 || oranRaw === 10 ? 10 : 20);
-      buckets[key].satisMatrah += Number(f.matrah) || 0;
-      buckets[key].satisKdv += Number(f.kdvTutari) || 0;
+      const key = parseBucketRate(f.kdvOrani);
+      if (key === 0 && (Number(f.kdvTutari) || 0) <= 0.009) return;
+      const targetKey = key === 0 ? 20 : key;
+      const m = Math.abs(Number(f.matrah) || 0);
+      const k = Math.abs(Number(f.kdvTutari) || 0);
+      if (isIadeDoc(f)) {
+        // Satıştan iade KDV-1 beyannamesinde İndirilecek KDV tarafına geçer
+        buckets[targetKey].alisMatrah += m;
+        buckets[targetKey].alisKdv += k;
+      } else {
+        buckets[targetKey].satisMatrah += m;
+        buckets[targetKey].satisKdv += k;
+      }
     });
 
     aylikAlislar.forEach(f => {
-      const k1 = Number(f.kdv1) || 0;
-      const k10 = Number(f.kdv10) || 0;
-      const k20 = Number(f.kdv20) || 0;
+      const k1 = Math.abs(Number(f.kdv1) || 0);
+      const k10 = Math.abs(Number(f.kdv10) || 0);
+      const k20 = Math.abs(Number(f.kdv20) || 0);
       const nonZeroCount = [k1 > 0.009, k10 > 0.009, k20 > 0.009].filter(Boolean).length;
+      const iade = isIadeDoc(f);
+
+      const addAlisOrIade = (rk: 1 | 10 | 20, m: number, k: number) => {
+        if (iade) {
+          // Alıştan iade KDV-1 beyannamesinde Hesaplanan KDV (İlave Edilecek KDV) tarafına geçer
+          buckets[rk].satisMatrah += m;
+          buckets[rk].satisKdv += k;
+        } else {
+          buckets[rk].alisMatrah += m;
+          buckets[rk].alisKdv += k;
+        }
+      };
 
       if (nonZeroCount > 1) {
-        if (k1 > 0) {
-          buckets[1].alisKdv += k1;
-          buckets[1].alisMatrah += k1 / 0.01;
-        }
-        if (k10 > 0) {
-          buckets[10].alisKdv += k10;
-          buckets[10].alisMatrah += k10 / 0.10;
-        }
-        if (k20 > 0) {
-          buckets[20].alisKdv += k20;
-          buckets[20].alisMatrah += k20 / 0.20;
-        }
+        if (k1 > 0) addAlisOrIade(1, k1 / 0.01, k1);
+        if (k10 > 0) addAlisOrIade(10, k10 / 0.10, k10);
+        if (k20 > 0) addAlisOrIade(20, k20 / 0.20, k20);
       } else {
-        const oranRaw = Number(f.kdvOrani) || 20;
-        const key = oranRaw === 1 ? 1 : (oranRaw === 8 || oranRaw === 10 ? 10 : 20);
-        buckets[key].alisMatrah += Number(f.matrah) || 0;
-        buckets[key].alisKdv += Number(f.kdvTutari) || 0;
+        const key = parseBucketRate(f.kdvOrani);
+        if (key === 0 && Math.abs(Number(f.kdvTutari) || 0) <= 0.009) return;
+        const targetKey = key === 0 ? 20 : key;
+        addAlisOrIade(targetKey, Math.abs(Number(f.matrah) || 0), Math.abs(Number(f.kdvTutari) || 0));
       }
     });
 
@@ -554,21 +625,31 @@ export function useFaturalar({
       alisKdv: Math.round(buckets[oran].alisKdv * 100) / 100,
     }));
 
-    // KDV Hesaplamaları (Tevkifat düşülmüş Net Hesaplanan KDV = Satıcının Tahsil Ettiği / Beyan Ettiği KDV)
-    const hesaplananKDV = aylikSatislar.reduce((acc, f) => acc + (Number(f.kdvTutari) || 0), 0);
+    // KDV Hesaplamaları (Satış İadeleri İndirilecek KDV'ye, Alış İadeleri İlave/Hesaplanan KDV'ye eklenir)
+    const hesaplananKDV = normalSatislar.reduce((acc, f) => acc + Math.abs(Number(f.kdvTutari) || 0), 0)
+      + iadeAlislar.reduce((acc, f) => acc + Math.abs(Number(f.kdvTutari) || 0), 0);
     const netHesaplananKDV = Math.max(0, hesaplananKDV - toplamSatisTevkifat);
-    const indirilecekKDV = aylikAlislar.reduce((acc, f) => acc + (Number(f.kdvTutari) || 0), 0);
+    const indirilecekKDV = normalAlislar.reduce((acc, f) => acc + Math.abs(Number(f.kdvTutari) || 0), 0)
+      + iadeSatislar.reduce((acc, f) => acc + Math.abs(Number(f.kdvTutari) || 0), 0);
     const odenecekKDV = Math.max(0, netHesaplananKDV - indirilecekKDV);
 
-    // Gelir Vergisi Hesaplaması (Kümülatif - yılbaşından itibaren)
+    // Gelir Vergisi Hesaplaması (Kümülatif yılbaşından itibaren NET KÂR üzerinden: Satış Matrahı - Gider/Alış Matrahı)
     const yilBasiSatislar = satisFaturalari.filter(f => {
       if (!f.faturaTarihi) return false;
       const parts = f.faturaTarihi.split('-');
       if (parts.length < 2) return false;
       return parseInt(parts[0], 10) === yil && parseInt(parts[1], 10) <= ay;
     });
+    const yilBasiAlislar = alisFaturalari.filter(f => {
+      if (!f.faturaTarihi) return false;
+      const parts = f.faturaTarihi.split('-');
+      if (parts.length < 2) return false;
+      return parseInt(parts[0], 10) === yil && parseInt(parts[1], 10) <= ay;
+    });
 
-    const toplamMatrah = yilBasiSatislar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0);
+    const kumSatisMatrah = yilBasiSatislar.reduce((acc, f) => acc + (isIadeDoc(f) ? -1 : 1) * Math.abs(Number(f.matrah) || 0), 0);
+    const kumAlisMatrah = yilBasiAlislar.reduce((acc, f) => acc + (isIadeDoc(f) ? -1 : 1) * Math.abs(Number(f.matrah) || 0), 0);
+    const toplamMatrah = Math.max(0, kumSatisMatrah - kumAlisMatrah);
     const gelirVergisiHesabi = hesaplaGelirVergisi(toplamMatrah);
 
     return {

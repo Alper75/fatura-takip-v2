@@ -29,11 +29,11 @@ router.post('/api/gib/force-logout', authMiddleware, gibCtrl.gibForceLogout);
 router.post('/api/gib/logout', authMiddleware, gibCtrl.gibLogout);
 router.get('/api/gib/session-status', authMiddleware, gibCtrl.gibSessionStatus);
 router.get('/api/cron/sync-elogo', elogoCtrl.cronSyncElogo);
-router.get('/api/gib/dijital/captcha', gibCtrl.gibDijitalCaptcha);
-router.post('/api/gib/dijital/login', gibCtrl.gibDijitalLogin);
-router.post('/api/gib/dijital/tebligatlar', gibCtrl.gibDijitalTebligatlar);
-router.post('/api/gib/dijital/tebligat-belgeleri', gibCtrl.gibDijitalTebligatBelgeleri);
-router.post('/api/gib/dijital/tebligat-indir', gibCtrl.gibDijitalTebligatIndir);
+router.get('/api/gib/dijital/captcha', authMiddleware, gibCtrl.gibDijitalCaptcha);
+router.post('/api/gib/dijital/login', authMiddleware, gibCtrl.gibDijitalLogin);
+router.post('/api/gib/dijital/tebligatlar', authMiddleware, gibCtrl.gibDijitalTebligatlar);
+router.post('/api/gib/dijital/tebligat-belgeleri', authMiddleware, gibCtrl.gibDijitalTebligatBelgeleri);
+router.post('/api/gib/dijital/tebligat-indir', authMiddleware, gibCtrl.gibDijitalTebligatIndir);
 router.post('/api/alis-faturalari/recheck-elogo', authMiddleware, elogoCtrl.recheckElogoInvoices);
 router.post('/api/alis-faturalari/apply-recheck', authMiddleware, elogoCtrl.applyRecheckAlisFaturalari);
 

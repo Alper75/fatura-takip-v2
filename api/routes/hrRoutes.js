@@ -12,8 +12,8 @@ const calculateAnnualLeave = (startDate) => {
   const start = new Date(startDate);
   const now = new Date();
   const years = now.getFullYear() - start.getFullYear();
-  const isAnniversaryPassed = (now.getMonth() > start.getMonth()) || 
-                               (now.getMonth() === start.getMonth() && now.getDate() >= start.getDate());
+  const isAnniversaryPassed = (now.getMonth() > start.getMonth()) ||
+    (now.getMonth() === start.getMonth() && now.getDate() >= start.getDate());
   const seniority = isAnniversaryPassed ? years : years - 1;
 
   if (seniority < 1) return 0; // Henüz 1 yıl dolmadıysa hakediş yok (veya 14 de denebilir ama yasal kural 1 yıl dolunca başlar)
@@ -52,7 +52,7 @@ router.post('/api/admin/personnel', authMiddleware, adminMiddleware, async (req,
       sql: 'INSERT INTO users (tc, password, role, company_id) VALUES (?, ?, ?, ?)',
       args: [tc, defaultPassword, 'personnel', req.user.companyId]
     });
-    
+
     // If annual_leave_days is not provided, calculate it
     const calculatedLeave = annual_leave_days || calculateAnnualLeave(start_date);
 
@@ -65,8 +65,8 @@ router.post('/api/admin/personnel', authMiddleware, adminMiddleware, async (req,
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       args: [
-        Number(userResult.lastInsertRowid), n(first_name), n(last_name), n(email), n(phone), 
-        n(position), n(department), n(salary), calculatedLeave, 'Active', 
+        Number(userResult.lastInsertRowid), n(first_name), n(last_name), n(email), n(phone),
+        n(position), n(department), n(salary), calculatedLeave, 'Active',
         n(start_date), n(end_date), puantaj_menu_active ? 1 : 0, req.user.companyId
       ]
     });
@@ -82,7 +82,7 @@ router.post('/api/admin/personnel/bulk-upload', authMiddleware, adminMiddleware,
     const workbook = xlsx.readFile(req.file.path);
     const sheetName = workbook.SheetNames[0];
     const data = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName]);
-    
+
     const defaultPassword = bcrypt.hashSync('123456', 10);
 
     const findField = (row, fields) => {
@@ -95,7 +95,7 @@ router.post('/api/admin/personnel/bulk-upload', authMiddleware, adminMiddleware,
       const tc = findField(row, ['TC', 'TCKN', 'Kimlik', 'tc_no']);
       const ad = findField(row, ['Ad', 'İsim', 'First Name', 'firstName']);
       const soyad = findField(row, ['Soyad', 'Last Name', 'lastName']);
-      
+
       if (!tc || !ad || !soyad) continue;
 
       try {
@@ -103,17 +103,17 @@ router.post('/api/admin/personnel/bulk-upload', authMiddleware, adminMiddleware,
           sql: 'INSERT OR IGNORE INTO users (tc, password, role, company_id) VALUES (?, ?, ?, ?)',
           args: [tc.toString(), defaultPassword, 'personnel', req.user.companyId]
         });
-        
+
         if (userResult.rowsAffected > 0) {
           await client.execute({
             sql: 'INSERT INTO personnel (user_id, first_name, last_name, email, phone, position, department, salary, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             args: [
-              Number(userResult.lastInsertRowid), 
-              ad, soyad, 
-              findField(row, ['Email', 'E-posta', 'Mail']), 
-              findField(row, ['Telefon', 'Phone', 'Tel']), 
-              findField(row, ['Pozisyon', 'Position', 'Görev']), 
-              findField(row, ['Departman', 'Department', 'Bölüm']), 
+              Number(userResult.lastInsertRowid),
+              ad, soyad,
+              findField(row, ['Email', 'E-posta', 'Mail']),
+              findField(row, ['Telefon', 'Phone', 'Tel']),
+              findField(row, ['Pozisyon', 'Position', 'Görev']),
+              findField(row, ['Departman', 'Department', 'Bölüm']),
               findField(row, ['Maaş', 'Maas', 'Salary']),
               req.user.companyId
             ]
@@ -124,10 +124,14 @@ router.post('/api/admin/personnel/bulk-upload', authMiddleware, adminMiddleware,
         console.error(`Row insert failed for ${tc}:`, e.message);
       }
     }
-    
+
     res.json({ success: true, message: `${count} yeni personel başarıyla eklendi.` });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Excel işleme hatası: ' + error.message });
+  } finally {
+    if (req.file?.path) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
   }
 });
 
@@ -168,9 +172,9 @@ router.put('/api/admin/personnel/:id', authMiddleware, adminMiddleware, async (r
         WHERE id = ? AND company_id = ?
       `,
       args: [
-        n(first_name), n(last_name), n(email), n(phone), 
-        n(position), n(department), n(salary), n(annual_leave_days), 
-        status || 'Active', n(start_date), n(end_date), (puantaj_menu_active === true || puantaj_menu_active == 1) ? 1 : 0, 
+        n(first_name), n(last_name), n(email), n(phone),
+        n(position), n(department), n(salary), n(annual_leave_days),
+        status || 'Active', n(start_date), n(end_date), (puantaj_menu_active === true || puantaj_menu_active == 1) ? 1 : 0,
         id, req.user.companyId
       ]
     });
@@ -205,7 +209,7 @@ router.post('/api/personnel/leaves', authMiddleware, upload.single('document'), 
     });
     const p = rsP.rows[0];
     if (!p) return res.status(404).json({ success: false, message: 'Personel kaydı bulunamadı.' });
-    
+
     await client.execute({
       sql: 'INSERT INTO leaves (personnel_id, type, start_date, end_date, description, document_path, company_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
       args: [p.id, n(type), n(start_date), n(end_date), n(description), n(document_path), req.user.companyId]
@@ -225,36 +229,57 @@ router.put('/api/admin/leaves/:id', authMiddleware, adminMiddleware, async (req,
     const leave = rsL.rows[0];
     if (!leave) return res.status(404).json({ success: false, message: 'İzin kaydı bulunamadı.' });
 
+    const calcLeaveDays = (startStr, endStr) => {
+      const start = new Date(startStr);
+      const end = new Date(endStr);
+      const diffTime = Math.abs(end - start);
+      return Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+    };
+    const isAnnualLeave = leave.type === 'Annual' || leave.type === 'Annual Leave';
+    const ptStatus = (leave.type === 'Sickness')
+      ? 'Sickness'
+      : (leave.type === 'Unpaid' || leave.type === 'Unpaid Leave') ? 'Unpaid Leave' : 'Annual Leave';
+
     if (status === 'APPROVED' && leave.status !== 'APPROVED') {
       // Yıllık izinden düş (sadece yıllık izin ise)
-      if (leave.type === 'Annual' || leave.type === 'Annual Leave') {
-        const start = new Date(leave.start_date);
-        const end = new Date(leave.end_date);
-        const diffTime = Math.abs(end - start);
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+      if (isAnnualLeave) {
+        const diffDays = calcLeaveDays(leave.start_date, leave.end_date);
         await client.execute({
-          sql: 'UPDATE personnel SET annual_leave_days = annual_leave_days - ? WHERE id = ? AND company_id = ?',
+          sql: 'UPDATE personnel SET annual_leave_days = COALESCE(annual_leave_days, 0) - ? WHERE id = ? AND company_id = ?',
           args: [diffDays, leave.personnel_id, req.user.companyId]
         });
       }
 
-      // PUANTAJA OTOMATİK İŞLE
+      // PUANTAJA OTOMATİK İŞLE (kilitli günlere dokunma)
       const start = new Date(leave.start_date);
       const end = new Date(leave.end_date);
-      const ptStatus = (leave.type === 'Sickness') ? 'Sickness' : 
-                       (leave.type === 'Unpaid' || leave.type === 'Unpaid Leave') ? 'Unpaid Leave' : 'Annual Leave';
-
+      const ptStmts = [];
       for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
         const dateStr = d.toISOString().split('T')[0];
-        await client.execute({
+        ptStmts.push({
           sql: `
             INSERT INTO pointage (personnel_id, date, status, overtime_hours, company_id)
             VALUES (?, ?, ?, 0, ?)
-            ON CONFLICT(personnel_id, date) DO UPDATE SET status = excluded.status
+            ON CONFLICT(personnel_id, date) DO UPDATE SET
+              status = CASE WHEN pointage.is_locked = 1 THEN pointage.status ELSE excluded.status END
           `,
           args: [leave.personnel_id, dateStr, ptStatus, req.user.companyId]
         });
       }
+      if (ptStmts.length > 0) await client.batch(ptStmts, 'write');
+    } else if (leave.status === 'APPROVED' && status !== 'APPROVED') {
+      // Daha önce ONAYLANMIŞ bir izin sonradan REDDEDİLDİ / İPTAL edildiyse yıllık izin bakiyesini iade et ve puantajdaki otomatik izin günlerini temizle
+      if (isAnnualLeave) {
+        const diffDays = calcLeaveDays(leave.start_date, leave.end_date);
+        await client.execute({
+          sql: 'UPDATE personnel SET annual_leave_days = COALESCE(annual_leave_days, 0) + ? WHERE id = ? AND company_id = ?',
+          args: [diffDays, leave.personnel_id, req.user.companyId]
+        });
+      }
+      await client.execute({
+        sql: 'DELETE FROM pointage WHERE personnel_id = ? AND company_id = ? AND date BETWEEN ? AND ? AND status = ? AND COALESCE(is_locked, 0) = 0',
+        args: [leave.personnel_id, req.user.companyId, leave.start_date, leave.end_date, ptStatus]
+      });
     }
 
     await client.execute({
@@ -292,13 +317,59 @@ router.post('/api/personnel/requests', authMiddleware, upload.single('receipt'),
     });
     const p = rsP.rows[0];
     if (!p) return res.status(404).json({ success: false, message: 'Personel kaydı bulunamadı.' });
-    
+
     await client.execute({
       sql: 'INSERT INTO requests (personnel_id, type, amount, date, description, receipt_path, company_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
       args: [p.id, n(type), n(amount), n(date), n(description), n(receipt_path), req.user.companyId]
     });
     res.json({ success: true, message: 'Masraf talebi iletildi.' });
   } catch (error) { res.status(500).json({ success: false, message: error.message }); }
+});
+
+router.post('/api/personnel/documents', authMiddleware, upload.single('file'), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: 'Yüklenecek belge seçilmedi.' });
+  }
+  try {
+    const rsP = await client.execute({
+      sql: 'SELECT id FROM personnel WHERE user_id = ? AND company_id = ? LIMIT 1',
+      args: [req.user.id, req.user.companyId]
+    });
+    const p = rsP.rows[0];
+    if (!p) {
+      return res.status(404).json({ success: false, message: 'Personel kaydı bulunamadı.' });
+    }
+
+    const docType = n(req.body?.type) || 'Belge';
+    const filePath = `/uploads/${req.file.filename}`;
+    await client.execute({
+      sql: 'INSERT INTO documents (personnel_id, type, file_name, file_path, company_id) VALUES (?, ?, ?, ?, ?)',
+      args: [p.id, docType, req.file.originalname || req.file.filename, filePath, req.user.companyId]
+    });
+
+    res.json({ success: true, message: 'Belge başarıyla yüklendi.', filePath });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/api/personnel/documents', authMiddleware, async (req, res) => {
+  try {
+    const rsP = await client.execute({
+      sql: 'SELECT id FROM personnel WHERE user_id = ? AND company_id = ? LIMIT 1',
+      args: [req.user.id, req.user.companyId]
+    });
+    const p = rsP.rows[0];
+    if (!p) return res.json({ success: true, data: [] });
+
+    const rs = await client.execute({
+      sql: 'SELECT * FROM documents WHERE personnel_id = ? AND company_id = ? ORDER BY upload_date DESC',
+      args: [p.id, req.user.companyId]
+    });
+    res.json({ success: true, data: rs.rows });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
 });
 
 router.put('/api/admin/requests/:id', authMiddleware, adminMiddleware, async (req, res) => {
@@ -378,6 +449,15 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
         return res.status(404).json({ success: false, message: 'Personel kaydı bulunamadı.' });
       }
       personnel_id = rsP.rows[0].id;
+    } else {
+      // Diğer tüm rollerde personnel_id'nin bu şirkete ait olduğunu doğrula (şirketler arası IDOR koruması)
+      const rsOwner = await client.execute({
+        sql: 'SELECT id FROM personnel WHERE id = ? AND company_id = ?',
+        args: [personnel_id, req.user.companyId]
+      });
+      if (!rsOwner.rows[0]) {
+        return res.status(403).json({ success: false, message: 'Geçersiz veya başka şirkete ait personel kaydı.' });
+      }
     }
 
     // Kilit kontrolü (Personel ise)
@@ -394,7 +474,7 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
 
     // Admin üzerinden geliyorsa kilitleme yetkisi verelim
     const isLocked = (req.user.role === 'admin' && req.body.is_locked) ? 1 : 0;
-    
+
     await client.execute({
       sql: `
         INSERT INTO pointage (personnel_id, date, status, overtime_hours, is_locked, company_id)
@@ -413,12 +493,12 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
 router.post('/api/admin/pointage/bulk-lock', authMiddleware, adminMiddleware, async (req, res) => {
   const { personnel_id, year, month, lock_status } = req.body;
   if (!personnel_id || !year || !month) return res.status(400).json({ success: false, message: 'Eksik parametre (personnel_id, year veya month).' });
-  
+
   try {
     const monthStr = month.toString().padStart(2, '0');
     const startDate = `${year}-${monthStr}-01`;
     const endDate = `${year}-${monthStr}-31`;
-    
+
     const result = await client.execute({
       sql: `
         UPDATE pointage 
@@ -427,23 +507,23 @@ router.post('/api/admin/pointage/bulk-lock', authMiddleware, adminMiddleware, as
       `,
       args: [lock_status ? 1 : 0, personnel_id, startDate, endDate, req.user.companyId]
     });
-    
+
     res.json({ success: true, message: `Puantaj kayıtları ${lock_status ? 'kilitlendi' : 'kilidi açıldı'}. (${result.rowsAffected} gün güncellendi)` });
-  } catch (error) { 
+  } catch (error) {
     console.error('BULK LOCK ERROR:', error);
-    res.status(500).json({ success: false, message: 'Sunucu hatası: ' + error.message }); 
+    res.status(500).json({ success: false, message: 'Sunucu hatası: ' + error.message });
   }
 });
 
 router.post('/api/admin/pointage/bulk-lock-all', authMiddleware, adminMiddleware, async (req, res) => {
   const { year, month, lock_status } = req.body;
   if (!year || !month) return res.status(400).json({ success: false, message: 'Eksik parametre (year veya month).' });
-  
+
   try {
     const monthStr = month.toString().padStart(2, '0');
     const startDate = `${year}-${monthStr}-01`;
     const endDate = `${year}-${monthStr}-31`;
-    
+
     const result = await client.execute({
       sql: `
         UPDATE pointage 
@@ -452,11 +532,11 @@ router.post('/api/admin/pointage/bulk-lock-all', authMiddleware, adminMiddleware
       `,
       args: [lock_status ? 1 : 0, startDate, endDate, req.user.companyId]
     });
-    
+
     res.json({ success: true, message: `Tüm personellerin puantaj kayıtları ${lock_status ? 'kilitlendi' : 'kilidi açıldı'}. (${result.rowsAffected} gün güncellendi)` });
-  } catch (error) { 
+  } catch (error) {
     console.error('BULK LOCK ALL ERROR:', error);
-    res.status(500).json({ success: false, message: 'Sunucu hatası: ' + error.message }); 
+    res.status(500).json({ success: false, message: 'Sunucu hatası: ' + error.message });
   }
 });
 
@@ -518,31 +598,47 @@ router.post('/api/admin/pointage/bulk-upload', authMiddleware, adminMiddleware, 
     const workbook = xlsx.readFile(req.file.path);
     const sheetName = workbook.SheetNames[0];
     const data = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName]);
-    
-    let count = 0;
+
+    // Bu şirkete ait tüm geçerli personel ID'lerini tek sorguda al
+    const validPersRs = await client.execute({
+      sql: 'SELECT id FROM personnel WHERE company_id = ?',
+      args: [req.user.companyId]
+    });
+    const validIds = new Set(validPersRs.rows.map(r => String(r.id)));
+
+    const stmts = [];
     for (const row of data) {
       const pid = row.ID || row.id || row.Id;
       const date = row.Tarih || row.date || row.Date;
       const status = row.Durum || row.status || row.Status;
       const ot = row['Fazla Mesai'] || row.overtime || 0;
-      
-      if (pid && date && status) {
-        await client.execute({
+
+      if (pid && date && status && validIds.has(String(pid))) {
+        stmts.push({
           sql: `
             INSERT INTO pointage (personnel_id, date, status, overtime_hours, company_id)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(personnel_id, date) DO UPDATE SET
-              status = excluded.status,
-              overtime_hours = excluded.overtime_hours
+              status = CASE WHEN pointage.is_locked = 1 THEN pointage.status ELSE excluded.status END,
+              overtime_hours = CASE WHEN pointage.is_locked = 1 THEN pointage.overtime_hours ELSE excluded.overtime_hours END
           `,
           args: [pid, date, status, ot, req.user.companyId]
         });
-        count++;
       }
     }
-    
+    if (stmts.length > 0) {
+      await client.batch(stmts, "write");
+    }
+    const count = stmts.length;
+
     res.json({ success: true, message: `${count} puantaj kaydı işlendi.` });
-  } catch (error) { res.status(500).json({ success: false, message: error.message }); }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  } finally {
+    if (req.file?.path) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+  }
 });
 
 // Removed duplicate requests route that used old 'db' syntax

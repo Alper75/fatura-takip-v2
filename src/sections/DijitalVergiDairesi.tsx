@@ -1,15 +1,15 @@
 import { useState, useEffect } from 'react';
-import { 
-  Building2, 
-  RefreshCw, 
-  ShieldCheck, 
-  Download, 
-  FileText, 
-  Search, 
-  Eye, 
-  CheckCircle2, 
-  AlertCircle, 
-  Lock, 
+import {
+  Building2,
+  RefreshCw,
+  ShieldCheck,
+  Download,
+  FileText,
+  Search,
+  Eye,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
   KeyRound,
   ExternalLink,
   Sparkles,
@@ -41,9 +41,24 @@ interface TebligatItem {
 
 export function DijitalVergiDairesi() {
   const [userid, setUserid] = useState(() => localStorage.getItem('gib_dvd_userid') || '');
-  const [password, setPassword] = useState(() => localStorage.getItem('gib_dvd_password') || '');
+  const [password, setPassword] = useState(() => {
+    const legacy = localStorage.getItem('gib_dvd_password');
+    if (legacy) {
+      sessionStorage.setItem('gib_dvd_password', legacy);
+      localStorage.removeItem('gib_dvd_password');
+      return legacy;
+    }
+    return sessionStorage.getItem('gib_dvd_password') || '';
+  });
   const [rememberCredentials, setRememberCredentials] = useState(true);
-  
+
+  const getAuthHeaders = (json = true): Record<string, string> => {
+    const jwt = localStorage.getItem('token') || '';
+    const headers: Record<string, string> = jwt ? { Authorization: `Bearer ${jwt}` } : {};
+    if (json) headers['Content-Type'] = 'application/json';
+    return headers;
+  };
+
   const [token, setToken] = useState(() => sessionStorage.getItem('gib_dvd_token') || '');
   const [activeUser, setActiveUser] = useState<any>(null);
 
@@ -65,10 +80,12 @@ export function DijitalVergiDairesi() {
   const [isLoadingBelgeler, setIsLoadingBelgeler] = useState(false);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
 
-  // İlk açılışta Captcha yükle
+  // İlk açılışta oturum varsa tebligatları, yoksa Captcha'yı yükle
   useEffect(() => {
     if (!token) {
       loadCaptcha();
+    } else if (tebligatlar.length === 0) {
+      fetchTebligatlar(token);
     }
   }, [token]);
 
@@ -77,7 +94,7 @@ export function DijitalVergiDairesi() {
     setCaptchaText('');
     setLoginMessage(null);
     try {
-      const res = await fetch('/api/gib/dijital/captcha');
+      const res = await fetch('/api/gib/dijital/captcha', { headers: getAuthHeaders(false) });
       const data = await res.json();
       if (data.success && data.imageBase64) {
         setCaptchaImg(`data:image/png;base64,${data.imageBase64}`);
@@ -108,7 +125,7 @@ export function DijitalVergiDairesi() {
     try {
       const res = await fetch('/api/gib/dijital/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           userid,
           password,
@@ -127,7 +144,10 @@ export function DijitalVergiDairesi() {
 
         if (rememberCredentials) {
           localStorage.setItem('gib_dvd_userid', userid);
-          localStorage.setItem('gib_dvd_password', password);
+          sessionStorage.setItem('gib_dvd_password', password);
+        } else {
+          localStorage.removeItem('gib_dvd_userid');
+          sessionStorage.removeItem('gib_dvd_password');
         }
 
         // Giriş yapınca tebligatları hemen yükle
@@ -158,7 +178,7 @@ export function DijitalVergiDairesi() {
     try {
       const res = await fetch('/api/gib/dijital/tebligatlar', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           token: t,
           userid,
@@ -194,7 +214,7 @@ export function DijitalVergiDairesi() {
     try {
       const res = await fetch('/api/gib/dijital/tebligat-belgeleri', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           token,
           tebligId: tebligat.tebligId || tebligat.id,
@@ -221,7 +241,7 @@ export function DijitalVergiDairesi() {
     try {
       const res = await fetch('/api/gib/dijital/tebligat-indir', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           token,
           params: belgeParam,
@@ -289,9 +309,9 @@ export function DijitalVergiDairesi() {
 
         {token && (
           <div className="flex items-center gap-3">
-            <Button 
-              variant="outline" 
-              size="sm" 
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => fetchTebligatlar()}
               disabled={isLoadingTebligatlar}
               className="gap-2"
@@ -299,9 +319,9 @@ export function DijitalVergiDairesi() {
               <RefreshCw className={`w-4 h-4 ${isLoadingTebligatlar ? 'animate-spin' : ''}`} />
               Tebligatları Yenile
             </Button>
-            <Button 
-              variant="destructive" 
-              size="sm" 
+            <Button
+              variant="destructive"
+              size="sm"
               onClick={handleLogout}
               className="gap-2"
             >
@@ -325,11 +345,10 @@ export function DijitalVergiDairesi() {
           </CardHeader>
           <CardContent className="space-y-4">
             {loginMessage && (
-              <div className={`p-3 rounded-lg text-sm flex items-start gap-2 ${
-                loginMessage.type === 'error' 
-                  ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-800' 
-                  : 'bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300 border border-green-200 dark:border-green-800'
-              }`}>
+              <div className={`p-3 rounded-lg text-sm flex items-start gap-2 ${loginMessage.type === 'error'
+                ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-800'
+                : 'bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300 border border-green-200 dark:border-green-800'
+                }`}>
                 {loginMessage.type === 'error' ? <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" /> : <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />}
                 <span>{loginMessage.text}</span>
               </div>
@@ -338,9 +357,9 @@ export function DijitalVergiDairesi() {
             <div className="space-y-2">
               <label className="text-xs font-semibold uppercase text-muted-foreground">Kullanıcı Kodu (VKN / TCKN)</label>
               <div className="relative">
-                <Input 
-                  placeholder="Kullanıcı Kodu" 
-                  value={userid} 
+                <Input
+                  placeholder="Kullanıcı Kodu"
+                  value={userid}
                   onChange={(e) => setUserid(e.target.value)}
                   className="pl-9 font-mono"
                 />
@@ -350,10 +369,10 @@ export function DijitalVergiDairesi() {
 
             <div className="space-y-2">
               <label className="text-xs font-semibold uppercase text-muted-foreground">Şifre / Parola</label>
-              <Input 
-                type="password" 
-                placeholder="••••••••" 
-                value={password} 
+              <Input
+                type="password"
+                placeholder="••••••••"
+                value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
@@ -362,11 +381,11 @@ export function DijitalVergiDairesi() {
             <div className="p-3 bg-muted/40 rounded-xl border border-border/50 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase text-muted-foreground">Güvenlik Doğrulaması</span>
-                <Button 
-                  type="button" 
-                  variant="ghost" 
-                  size="sm" 
-                  onClick={loadCaptcha} 
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={loadCaptcha}
                   disabled={isCaptchaLoading}
                   className="h-7 text-xs gap-1"
                 >
@@ -383,8 +402,8 @@ export function DijitalVergiDairesi() {
                     <span className="text-xs text-muted-foreground">Yükleniyor...</span>
                   )}
                 </div>
-                <Input 
-                  placeholder="Resimdeki Kod" 
+                <Input
+                  placeholder="Resimdeki Kod"
                   value={captchaText}
                   onChange={(e) => setCaptchaText(e.target.value)}
                   className="font-mono text-center tracking-widest text-lg font-bold uppercase"
@@ -395,10 +414,10 @@ export function DijitalVergiDairesi() {
 
             <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
               <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input 
-                  type="checkbox" 
-                  checked={rememberCredentials} 
-                  onChange={(e) => setRememberCredentials(e.target.checked)} 
+                <input
+                  type="checkbox"
+                  checked={rememberCredentials}
+                  onChange={(e) => setRememberCredentials(e.target.checked)}
                   className="rounded border-gray-300"
                 />
                 Giriş bilgilerimi bu tarayıcıda hatırla
@@ -406,17 +425,17 @@ export function DijitalVergiDairesi() {
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row gap-2">
-              <Button 
-                onClick={() => handleLogin(false)} 
+              <Button
+                onClick={() => handleLogin(false)}
                 disabled={isLoggingIn || !captchaText}
                 className="flex-1 bg-red-600 hover:bg-red-700 text-white gap-2"
               >
                 {isLoggingIn ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                 Giriş Yap
               </Button>
-              <Button 
-                variant="outline" 
-                onClick={() => handleLogin(true)} 
+              <Button
+                variant="outline"
+                onClick={() => handleLogin(true)}
                 disabled={isLoggingIn}
                 className="gap-2 border-red-500/30 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20"
                 title="Yapay zeka veya yerel model ile güvenlik kodunu otomatik çözerek girer"
@@ -490,8 +509,8 @@ export function DijitalVergiDairesi() {
             </Tabs>
 
             <div className="relative w-full sm:w-72">
-              <Input 
-                placeholder="Birim, konu veya tebliğ no ara..." 
+              <Input
+                placeholder="Birim, konu veya tebliğ no ara..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="pl-9"
@@ -558,9 +577,9 @@ export function DijitalVergiDairesi() {
                             )}
                           </TableCell>
                           <TableCell className="text-right">
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               onClick={() => openTebligatDetails(t)}
                               className="h-8 gap-1.5 text-xs text-red-600 hover:text-red-700 hover:bg-red-50"
                             >
@@ -628,9 +647,9 @@ export function DijitalVergiDairesi() {
                           <p className="text-xs text-muted-foreground">{belge.boyut ? `${(belge.boyut / 1024).toFixed(1)} KB` : 'PDF Belgesi'}</p>
                         </div>
                       </div>
-                      <Button 
-                        size="sm" 
-                        variant="outline" 
+                      <Button
+                        size="sm"
+                        variant="outline"
                         onClick={() => downloadBelge(belge, belge.dosyaAdi)}
                         className="gap-1.5 text-xs"
                       >

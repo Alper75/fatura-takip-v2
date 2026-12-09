@@ -76,7 +76,7 @@ export function useAlisFaturaAiScanner({
     
     let activeProvider = '';
     let apiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
-    let aiModel = 'gemini-3.8-flash';
+    let aiModel = 'gemini-2.5-flash';
     let nvidiaApiKey = '';
     let nvidiaModelName = 'stepfun-ai/step-5-preview';
     let openaiApiKey = '';
@@ -157,9 +157,9 @@ export function useAlisFaturaAiScanner({
       }
     }
 
-    let safeModelName = aiModel ? aiModel.trim() : 'gemini-3.8-flash';
-    if (safeModelName === 'gemini-3.6-flash' || safeModelName === 'gemini-2.0-flash' || safeModelName === 'gemini-1.5-flash-8b') {
-      safeModelName = 'gemini-3.8-flash';
+    let safeModelName = aiModel ? aiModel.trim() : 'gemini-2.5-flash';
+    if (safeModelName === 'gemini-3.8-flash' || safeModelName === 'gemini-3.6-flash' || safeModelName === 'gemini-1.5-flash-8b') {
+      safeModelName = 'gemini-2.5-flash';
     }
     
     const [settingsRes, bankaRes] = await Promise.all([
@@ -305,143 +305,137 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
 
           parsed = proxyRes.data;
         } else {
-          // ==================== GOOGLE GEMINI ÇAĞRISI ====================
-          // Doğrudan tarayıcıdan Google API çağrılır (Fotoğraflar 1600px'e sıkıştırıldığı için ~300KB boyuttadır).
-          const rawBase64 = file.base64.split(',')[1];
-          let responseText = '';
-          let lastAiError: any = null;
+          // ==================== GOOGLE GEMINI ÇAĞRISI (ÖNCE SUNUCU PROXY, YEDEK DOĞRUDAN) ====================
+          // API anahtarını tarayıcı ağ trafiğine açmamak için önce sunucu proxy'sini dene
+          try {
+            const proxyRes = await apiFetch('/api/ai/analyze-invoice', {
+              method: 'POST',
+              body: JSON.stringify({
+                fileBase64: file.base64,
+                mimeType: file.mimeType,
+                prompt: prompt,
+                provider: 'gemini',
+                geminiModel: safeModelName
+              })
+            });
+            if (proxyRes?.success && proxyRes.data) {
+              parsed = proxyRes.data;
+            }
+          } catch (pErr) {
+            console.warn('[Gemini Proxy] Sunucu proxy yanıt vermedi, doğrudan istemci çağrısına geçiliyor:', pErr);
+          }
 
-          const candidateModels = Array.from(new Set([
-            safeModelName,
-            'gemini-2.5-flash',
-            'gemini-2.0-flash',
-            'gemini-1.5-flash',
-            'gemini-1.5-pro'
-          ].filter(Boolean)));
+          if (!parsed) {
+            const rawBase64 = file.base64.split(',')[1];
+            let responseText = '';
+            let lastAiError: any = null;
 
-          for (const model of candidateModels) {
-            let modelSucceeded = false;
-            for (let attempt = 1; attempt <= 2; attempt++) {
-              try {
-                const aiResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    contents: [{
-                      parts: [
-                        { text: prompt },
-                        { inline_data: { mime_type: file.mimeType, data: rawBase64 } }
+            const candidateModels = Array.from(new Set([
+              safeModelName,
+              'gemini-2.5-flash',
+              'gemini-2.0-flash',
+              'gemini-1.5-flash',
+              'gemini-1.5-pro'
+            ].filter(Boolean)));
+
+            for (const model of candidateModels) {
+              let modelSucceeded = false;
+              for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                  const aiResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      contents: [{
+                        parts: [
+                          { text: prompt },
+                          { inline_data: { mime_type: file.mimeType, data: rawBase64 } }
+                        ]
+                      }],
+                      generationConfig: {
+                        responseMimeType: "application/json",
+                        maxOutputTokens: 4096,
+                        temperature: 0.1
+                      },
+                      safetySettings: [
+                        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+                        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+                        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+                        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
                       ]
-                    }],
-                    generationConfig: { 
-                      responseMimeType: "application/json",
-                      maxOutputTokens: 4096,
-                      temperature: 0.1
-                    },
-                    safetySettings: [
-                      { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-                      { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-                      { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                      { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
-                    ]
-                  })
-                });
+                    })
+                  });
 
-                const data = await aiResponse.json();
-                if (data.error) {
-                  const errMsg = data.error.message || '';
-                  if (/not found|is not supported|no longer available/i.test(errMsg)) {
-                    console.warn(`[${model}] Bu model aktif değil, alternatif modele geçiliyor...`);
-                    break;
+                  const data = await aiResponse.json();
+                  if (data.error) {
+                    const errMsg = data.error.message || '';
+                    if (/not found|is not supported|no longer available/i.test(errMsg)) {
+                      console.warn(`[${model}] Bu model aktif değil, alternatif modele geçiliyor...`);
+                      break;
+                    }
+
+                    const isQuota = /quota exceeded|free_tier_requests|limit: 20|429|resource exhausted/i.test(errMsg);
+                    const isOverloaded = /high demand|spikes in demand|overloaded|503/i.test(errMsg);
+
+                    if (isQuota) {
+                      const retryMatch = errMsg.match(/retry in ([\d\.]+)s/i);
+                      const waitSec = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) + 2 : 36;
+                      for (let s = waitSec; s > 0; s--) {
+                        setScanProgress(prev => prev ? { ...prev, isWaitingQuota: true, quotaWaitSeconds: s } : null);
+                        await new Promise(r => setTimeout(r, 1000));
+                      }
+                      setScanProgress(prev => prev ? { ...prev, isWaitingQuota: false, quotaWaitSeconds: 0 } : null);
+                      lastAiError = new Error(errMsg);
+                      continue;
+                    }
+
+                    if (isOverloaded) {
+                      await new Promise(r => setTimeout(r, 3000));
+                      lastAiError = new Error(errMsg);
+                      continue;
+                    }
+                    throw new Error(errMsg || 'API Hatası');
                   }
 
+                  responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                  if (responseText) {
+                    modelSucceeded = true;
+                    break;
+                  }
+                } catch (err: any) {
+                  lastAiError = err;
+                  const errMsg = err.message || '';
+                  if (/not found|is not supported|no longer available/i.test(errMsg)) {
+                    break;
+                  }
                   const isQuota = /quota exceeded|free_tier_requests|limit: 20|429|resource exhausted/i.test(errMsg);
                   const isOverloaded = /high demand|spikes in demand|overloaded|503/i.test(errMsg);
 
                   if (isQuota) {
                     const retryMatch = errMsg.match(/retry in ([\d\.]+)s/i);
                     const waitSec = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) + 2 : 36;
-                    console.warn(`[Kota Sınırı] Dakikada 20 fiş sınırı. ${waitSec} saniye bekleniyor...`);
-                    
                     for (let s = waitSec; s > 0; s--) {
                       setScanProgress(prev => prev ? { ...prev, isWaitingQuota: true, quotaWaitSeconds: s } : null);
                       await new Promise(r => setTimeout(r, 1000));
                     }
                     setScanProgress(prev => prev ? { ...prev, isWaitingQuota: false, quotaWaitSeconds: 0 } : null);
-                    lastAiError = new Error(errMsg);
                     continue;
                   }
 
                   if (isOverloaded) {
-                    console.warn(`[${model}] Model yoğunlukta (Deneme ${attempt}), 3 saniye bekleniyor...`);
-                    await new Promise(r => setTimeout(r, 3000));
-                    lastAiError = new Error(errMsg);
-                    continue;
+                    await new Promise(r => setTimeout(r, 1500));
+                    break;
                   }
-                  throw new Error(errMsg || 'API Hatası');
+                  if (attempt < 2) await new Promise(r => setTimeout(r, 2000));
                 }
-
-                responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (responseText) {
-                  modelSucceeded = true;
-                  break;
-                }
-              } catch (err: any) {
-                lastAiError = err;
-                const errMsg = err.message || '';
-                if (/not found|is not supported|no longer available/i.test(errMsg)) {
-                  break;
-                }
-                const isQuota = /quota exceeded|free_tier_requests|limit: 20|429|resource exhausted/i.test(errMsg);
-                const isOverloaded = /high demand|spikes in demand|overloaded|503/i.test(errMsg);
-
-                if (isQuota) {
-                  const retryMatch = errMsg.match(/retry in ([\d\.]+)s/i);
-                  const waitSec = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) + 2 : 36;
-                  for (let s = waitSec; s > 0; s--) {
-                    setScanProgress(prev => prev ? { ...prev, isWaitingQuota: true, quotaWaitSeconds: s } : null);
-                    await new Promise(r => setTimeout(r, 1000));
-                  }
-                  setScanProgress(prev => prev ? { ...prev, isWaitingQuota: false, quotaWaitSeconds: 0 } : null);
-                  continue;
-                }
-
-                if (isOverloaded) {
-                  console.warn(`[${model}] Yoğunluk nedeniyle sıradaki yedek modele geçiliyor...`);
-                  await new Promise(r => setTimeout(r, 1500));
-                  break;
-                }
-                if (attempt < 2) await new Promise(r => setTimeout(r, 2000));
               }
-            }
-            if (modelSucceeded) break;
-          }
-
-          if (!responseText) {
-            // İstemci çağrısı ağ kesintisi verirse bir de sunucu proxy'sini dene:
-            try {
-              const proxyRes = await apiFetch('/api/ai/analyze-invoice', {
-                method: 'POST',
-                body: JSON.stringify({
-                  fileBase64: file.base64,
-                  mimeType: file.mimeType,
-                  prompt: prompt,
-                  provider: 'gemini',
-                  geminiApiKey: apiKey,
-                  geminiModel: safeModelName
-                })
-              });
-              if (proxyRes?.success && proxyRes.data) {
-                parsed = proxyRes.data;
-              }
-            } catch (pErr) {
-              console.warn('[Gemini Proxy Fallback] Sunucu proxy de başarısız:', pErr);
+              if (modelSucceeded) break;
             }
 
-            if (!parsed) {
+            if (!responseText) {
               throw lastAiError || new Error('Google Gemini modelleri geçici yoğunlukta.');
             }
-          } else {
+
             // Gelişmiş JSON çıkarma ve hata yakalama
             let text = responseText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
             text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -599,6 +593,12 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
                 vadeTarihi: '',
                 toplamTutar: fTutar?.toString() || '',
                 kdvOrani: fKdvOrani,
+                matrah: f.matrah !== undefined ? Number(f.matrah) : undefined,
+                kdvTutari: f.kdvTutari !== undefined ? Number(f.kdvTutari) : undefined,
+                kdv1: Number(f.kdv1) || 0,
+                kdv10: Number(f.kdv10) || 0,
+                kdv20: Number(f.kdv20) || 0,
+                vergiDetayJson: f.vergi_detay_json || null,
                 tevkifatOrani: fTevkifatOrani?.toString() || '0',
                 stopajOrani: fStopajOrani?.toString() || '0',
                 oivTutari: fOivTutari || '0',

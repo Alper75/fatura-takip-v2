@@ -353,6 +353,11 @@ export async function processNextEvrakQueue() {
   isWorkerRunning = true;
 
   try {
+    // 5 dakikadan uzun süredir 'isleniyor' durumunda asılı kalmış işleri kurtar
+    await client.execute(
+      "UPDATE evrak_havuzu SET durum = 'bekliyor', locked_at = NULL WHERE durum = 'isleniyor' AND (locked_at IS NULL OR locked_at < datetime('now', '-5 minutes'))"
+    ).catch(() => {});
+
     while (true) {
       const nextRs = await client.execute(
         "SELECT * FROM evrak_havuzu WHERE durum = 'bekliyor' ORDER BY created_at ASC LIMIT 1"
@@ -360,10 +365,14 @@ export async function processNextEvrakQueue() {
       if (!nextRs.rows || nextRs.rows.length === 0) break;
 
       const row = nextRs.rows[0];
-      await client.execute({
-        sql: "UPDATE evrak_havuzu SET durum = 'isleniyor', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      // Atomik iş kilidi (çoklu örnek / eşzamanlı tetiklemede aynı evrakın iki kez AI'a gönderilmesini engeller)
+      const claimRs = await client.execute({
+        sql: "UPDATE evrak_havuzu SET durum = 'isleniyor', locked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND durum = 'bekliyor'",
         args: [row.id]
       });
+      if (!claimRs.rowsAffected) {
+        continue;
+      }
 
       try {
         if (!row.dosya_yolu || !fs.existsSync(row.dosya_yolu)) {

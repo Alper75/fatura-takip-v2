@@ -29,12 +29,13 @@ class StockSyncService {
     });
     if (firstRs.rows.length > 0) return firstRs.rows[0].id;
 
-    // 3. Hiç depo yoksa otomatik "Merkez Depo" oluştur
+    // 3. Hiç depo yoksa otomatik "Merkez Depo" oluştur (şirket bazlı benzersiz kod)
     const newDepoId = uuidv4();
+    const depoKod = Number(companyId) === 1 ? 'DEP01' : `DEP01-${companyId}`;
     await client.execute({
       sql: `INSERT INTO stok_depolar (id, kod, ad, varsayilan, aktif, company_id) 
-            VALUES (?, 'DEP01', 'Merkez Depo', 1, 1, ?)`,
-      args: [newDepoId, companyId]
+            VALUES (?, ?, 'Merkez Depo', 1, 1, ?)`,
+      args: [newDepoId, depoKod, companyId]
     });
     return newDepoId;
   }
@@ -75,10 +76,10 @@ class StockSyncService {
       if (nRs.rows.length > 0) return nRs.rows[0].id;
     }
 
-    // 4. Bulunamadıysa otomatik yeni ürün aç
+    // 4. Bulunamadıysa otomatik yeni ürün aç (aynı milisaniye ve çoklu şirket çakışmasını önle)
     const newId = uuidv4();
     const cleanName = name || (item.barcode ? `Ürün (${item.barcode})` : '') || (item.stokKodu ? `Ürün (${item.stokKodu})` : '') || 'İsimsiz Ürün';
-    const autoCode = 'STK-' + Date.now().toString().slice(-6);
+    const autoCode = `STK-${companyId}-${Date.now().toString().slice(-6)}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
     const unitPrice = parseFloat(item.price || item.birimFiyat) || 0;
 
     await client.execute({
@@ -111,7 +112,7 @@ class StockSyncService {
    * Fatura için stok hareketlerini senkronize et (Alış -> GIRIS, Satış -> CIKIS)
    * Yalnızca 150/153 gibi ticari mal/hammadde stok hesapları için alış stok hareketi üretilir.
    */
-  async syncInvoiceStockMovements(companyId, { faturaId, faturaTipi, items, faturaNo, faturaTarihi, depoId, muhasebeKodu }) {
+  async syncInvoiceStockMovements(companyId, { faturaId, faturaTipi, isIade = false, items, faturaNo, faturaTarihi, depoId, muhasebeKodu }) {
     if (!faturaId || !Array.isArray(items) || items.length === 0) {
       return { success: true, processedCount: 0, criticalAlerts: [] };
     }
@@ -130,8 +131,6 @@ class StockSyncService {
       }
 
       if (!this.isStockAccount(code)) {
-        // 150/153 gibi bir stok hesabı değilse (örn. 770 Genel Yönetim Gideri, 760, 255 veya tanımsız)
-        // varsa eski stok hareketlerini sil ve çık
         await client.execute({
           sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?',
           args: [faturaId, companyId]
@@ -140,43 +139,47 @@ class StockSyncService {
       }
     }
 
-    const tip = faturaTipi === 'satis' ? 'CIKIS' : 'GIRIS';
-    const desc = faturaTipi === 'satis' 
-      ? `Satış Faturası (${faturaNo || ''}) - Otomatik Stok Çıkışı`
-      : `Alış Faturası (${faturaNo || ''}) - Otomatik Stok Girişi`;
+    // İade faturalarında stok yönü tersine döner (Alış İade -> CIKIS, Satış İade -> GIRIS)
+    const tip = faturaTipi === 'satis'
+      ? (isIade ? 'GIRIS' : 'CIKIS')
+      : (isIade ? 'CIKIS' : 'GIRIS');
+    const desc = faturaTipi === 'satis'
+      ? `${isIade ? 'Satış İade' : 'Satış'} Faturası (${faturaNo || ''}) - Otomatik Stok ${tip === 'GIRIS' ? 'Girişi' : 'Çıkışı'}`
+      : `${isIade ? 'Alış İade' : 'Alış'} Faturası (${faturaNo || ''}) - Otomatik Stok ${tip === 'GIRIS' ? 'Girişi' : 'Çıkışı'}`;
 
-    // 1. Önceki hareketleri temizle (güncellemelerde çiftleme olmaması için)
-    await client.execute({
-      sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?',
-      args: [faturaId, companyId]
-    });
-
-    // 2. Hedef depoyu belirle
     const targetDepoId = await this.getTargetDepo(companyId, depoId);
     const affectedProductIds = new Set();
     const dateStr = faturaTarihi || new Date().toISOString();
 
-    // 3. Kalemleri stok hareketine dönüştür
+    const batchStmts = [
+      {
+        sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?',
+        args: [faturaId, companyId]
+      }
+    ];
+
     for (const item of items) {
       const urunId = await this.matchOrCreateProduct(companyId, item);
       if (!urunId) continue;
 
-      const miktar = parseFloat(item.qty || item.miktar) || 1;
-      const birimFiyat = parseFloat(item.price || item.birimFiyat) || 0;
-      const tutar = miktar * birimFiyat;
+      const miktar = Math.abs(parseFloat(item.qty ?? item.miktar ?? item.quantity) || 1);
+      const birimFiyat = parseFloat(item.price ?? item.birimFiyat) || 0;
+      const tutar = Math.round(miktar * birimFiyat * 100) / 100;
 
-      await client.execute({
+      batchStmts.push({
         sql: `INSERT INTO stok_hareketler (
           id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, bagli_fatura_id, company_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
-          uuidv4(), urunId, targetDepoId, tip, miktar, birimFiyat, tutar, 
+          uuidv4(), urunId, targetDepoId, tip, miktar, birimFiyat, tutar,
           dateStr, desc, faturaNo || null, faturaId, companyId
         ]
       });
 
       affectedProductIds.add(urunId);
     }
+
+    await client.batch(batchStmts, 'write');
 
     // 4. Kritik stok seviyesi kontrolleri
     const criticalAlerts = [];
@@ -208,7 +211,7 @@ class StockSyncService {
       // Net mevcut stok miktarı
       const bRs = await client.execute({
         sql: `SELECT COALESCE(SUM(
-                CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar 
+                CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar 
                      ELSE -miktar END
               ), 0) as mevcut
               FROM stok_hareketler 
@@ -251,6 +254,9 @@ class StockSyncService {
    */
   async _sendCriticalStockTelegramAlert(companyId, product, currentStock, minStock, faturaNo) {
     try {
+      if (!telegramBotService.isRunning || Number(telegramBotService.companyId) !== Number(companyId)) {
+        return;
+      }
       const compRs = await client.execute({
         sql: 'SELECT name FROM companies WHERE id = ?',
         args: [companyId]
@@ -293,7 +299,7 @@ class StockSyncService {
     // Tüm hareketleri çekip ürün bazında bakiyeleri hesapla
     const hRs = await client.execute({
       sql: `SELECT urun_id, 
-                   SUM(CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) as bakiye
+                   SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) as bakiye
             FROM stok_hareketler 
             WHERE company_id = ? AND (iptal IS NULL OR iptal = 0)
             GROUP BY urun_id`,
@@ -314,9 +320,12 @@ class StockSyncService {
         criticalList.push({
           id: p.id,
           stokKodu: p.stokKodu,
+          kod: p.stokKodu,
           barkod: p.barkod,
           urunAdi: p.urunAdi,
+          ad: p.urunAdi,
           anaBirim: p.anaBirim || 'Adet',
+          birim: p.anaBirim || 'Adet',
           minimumStok: minStock,
           mevcutStok: currentStock,
           fark: Math.max(0, minStock - currentStock),

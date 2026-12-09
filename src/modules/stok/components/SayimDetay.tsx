@@ -96,6 +96,13 @@ export const SayimDetay: React.FC<SayimDetayProps> = ({ id, onBack }) => {
   const handleOnayla = async () => {
     if (window.confirm('Bu sayımı onaylamak istediğinizden emin misiniz? Aradaki farklar otomatik olarak stok hareketlerine yansıyacaktır.')) {
       try {
+        // Henüz blur edilmemiş veya kaydedilmemiş sayım kalemlerini onay öncesi sunucuya kaydet
+        const dirtyKalemler = (sayimData?.kalemler || []).filter(
+          k => localCounts[k.id] !== undefined && localCounts[k.id] !== k.sayimMiktari
+        );
+        for (const k of dirtyKalemler) {
+          await saveKalemMut.mutateAsync({ id, kalemId: k.id, sayimMiktari: localCounts[k.id] });
+        }
         await onaylaMut.mutateAsync(id);
         onBack();
       } catch (e) {}

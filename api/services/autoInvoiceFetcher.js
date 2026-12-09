@@ -9,6 +9,7 @@ import { gibSessionManager } from '../gibSessionManager.js';
 import { telegramBotService } from './telegramBot.js';
 import { stockSyncService } from './stockSyncService.js';
 import { createSpecialTaxAccumulator } from '../utils/ublTaxClassifier.js';
+import { parseUblArchiveOrXmlAsync, parseUblDocument } from './ublParser.js';
 
 class AutoInvoiceFetcherService {
   constructor() {
@@ -125,7 +126,7 @@ class AutoInvoiceFetcherService {
       });
       const cType = (compRs.rows[0]?.company_type || '').toUpperCase();
       isIsletme = cType.includes('İŞLETME') || cType.includes('ISLETME');
-    } catch (e) {}
+    } catch (e) { }
 
     settings.isIsletme = isIsletme;
 
@@ -233,22 +234,14 @@ class AutoInvoiceFetcherService {
             const docDataRes = await elogo.getDocumentData(uuid);
             if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) continue;
 
-            const buffer = Buffer.from(docDataRes.data.document.binaryData.Value, 'base64');
-            let xmlString = '';
-            if (buffer[0] === 0x50 && buffer[1] === 0x4B) { // ZIP
-              const zip = new AdmZip(buffer);
-              const zipEntries = zip.getEntries();
-              if (zipEntries.length > 0) xmlString = zipEntries[0].getData().toString('utf8');
-            } else {
-              xmlString = buffer.toString('utf8');
-            }
-            if (!xmlString) continue;
+            const invoiceData = await parseUblArchiveOrXmlAsync(docDataRes.data.document.binaryData.Value, {
+              direction: 'incoming',
+              defaultDocNo: docNo,
+              uuid
+            });
+            if (!invoiceData) continue;
+            if (await this._isInvoiceExists(companyId, uuid, invoiceData.faturaNo, 'alis', invoiceData.tedarikciVkn)) continue;
 
-            const parsed = ublParser.parse(xmlString);
-            const inv = parsed.Invoice;
-            if (!inv) continue;
-
-            const invoiceData = this._extractUblInvoice(inv, uuid, docNo, xmlString, 'incoming');
             const saved = await this._saveIncomingInvoice(companyId, invoiceData, isIsletme);
             if (saved) newInvoices.push(saved);
           }
@@ -278,22 +271,14 @@ class AutoInvoiceFetcherService {
               const docDataRes = await elogo.getDocumentData(uuid);
               if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) continue;
 
-              const buffer = Buffer.from(docDataRes.data.document.binaryData.Value, 'base64');
-              let xmlString = '';
-              if (buffer[0] === 0x50 && buffer[1] === 0x4B) {
-                const zip = new AdmZip(buffer);
-                const zipEntries = zip.getEntries();
-                if (zipEntries.length > 0) xmlString = zipEntries[0].getData().toString('utf8');
-              } else {
-                xmlString = buffer.toString('utf8');
-              }
-              if (!xmlString) continue;
+              const invoiceData = await parseUblArchiveOrXmlAsync(docDataRes.data.document.binaryData.Value, {
+                direction: 'outgoing',
+                defaultDocNo: docNo,
+                uuid
+              });
+              if (!invoiceData) continue;
+              if (await this._isInvoiceExists(companyId, uuid, invoiceData.faturaNo, 'satis', invoiceData.aliciVkn)) continue;
 
-              const parsed = ublParser.parse(xmlString);
-              const inv = parsed.Invoice;
-              if (!inv) continue;
-
-              const invoiceData = this._extractUblInvoice(inv, uuid, docNo, xmlString, 'outgoing');
               const saved = await this._saveOutgoingInvoice(companyId, invoiceData, isIsletme);
               if (saved) newInvoices.push(saved);
             }
@@ -304,6 +289,7 @@ class AutoInvoiceFetcherService {
       }
     }
 
+    await elogo.logout().catch(() => { });
     return { totalFound, newInvoices };
   }
 
@@ -343,25 +329,17 @@ class AutoInvoiceFetcherService {
             const exists = await this._isInvoiceExists(companyId, uuid, docNo, 'alis');
             if (exists || !uuid) continue;
 
-            const docDataRes = await uyumsoft.getDocumentData(uuid);
+            const docDataRes = await uyumsoft.getDocumentData(uuid, 2);
             if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) continue;
 
-            const buffer = Buffer.from(docDataRes.data.document.binaryData.Value, 'base64');
-            let xmlString = '';
-            if (buffer[0] === 0x50 && buffer[1] === 0x4B) {
-              const zip = new AdmZip(buffer);
-              const zipEntries = zip.getEntries();
-              if (zipEntries.length > 0) xmlString = zipEntries[0].getData().toString('utf8');
-            } else {
-              xmlString = buffer.toString('utf8');
-            }
-            if (!xmlString) continue;
+            const invoiceData = await parseUblArchiveOrXmlAsync(docDataRes.data.document.binaryData.Value, {
+              direction: 'incoming',
+              defaultDocNo: docNo,
+              uuid
+            });
+            if (!invoiceData) continue;
+            if (await this._isInvoiceExists(companyId, uuid, invoiceData.faturaNo, 'alis', invoiceData.tedarikciVkn)) continue;
 
-            const parsed = ublParser.parse(xmlString);
-            const inv = parsed.Invoice;
-            if (!inv) continue;
-
-            const invoiceData = this._extractUblInvoice(inv, uuid, docNo, xmlString, 'incoming');
             const saved = await this._saveIncomingInvoice(companyId, invoiceData, isIsletme);
             if (saved) newInvoices.push(saved);
           }
@@ -388,25 +366,17 @@ class AutoInvoiceFetcherService {
               const exists = await this._isInvoiceExists(companyId, uuid, docNo, 'satis');
               if (exists || !uuid) continue;
 
-              const docDataRes = await uyumsoft.getDocumentData(uuid);
+              const docDataRes = await uyumsoft.getDocumentData(uuid, 1);
               if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) continue;
 
-              const buffer = Buffer.from(docDataRes.data.document.binaryData.Value, 'base64');
-              let xmlString = '';
-              if (buffer[0] === 0x50 && buffer[1] === 0x4B) {
-                const zip = new AdmZip(buffer);
-                const zipEntries = zip.getEntries();
-                if (zipEntries.length > 0) xmlString = zipEntries[0].getData().toString('utf8');
-              } else {
-                xmlString = buffer.toString('utf8');
-              }
-              if (!xmlString) continue;
+              const invoiceData = await parseUblArchiveOrXmlAsync(docDataRes.data.document.binaryData.Value, {
+                direction: 'outgoing',
+                defaultDocNo: docNo,
+                uuid
+              });
+              if (!invoiceData) continue;
+              if (await this._isInvoiceExists(companyId, uuid, invoiceData.faturaNo, 'satis', invoiceData.aliciVkn)) continue;
 
-              const parsed = ublParser.parse(xmlString);
-              const inv = parsed.Invoice;
-              if (!inv) continue;
-
-              const invoiceData = this._extractUblInvoice(inv, uuid, docNo, xmlString, 'outgoing');
               const saved = await this._saveOutgoingInvoice(companyId, invoiceData, isIsletme);
               if (saved) newInvoices.push(saved);
             }
@@ -561,192 +531,42 @@ class AutoInvoiceFetcherService {
   }
 
   // --- Yardımcı: Faturanın Veritabanında Varlığını Kontrol Et ---
-  async _isInvoiceExists(companyId, uuid, faturaNo, type = 'alis') {
+  async _isInvoiceExists(companyId, uuid, faturaNo, type = 'alis', partyVkn = '') {
     const table = type === 'satis' ? 'satis_faturalari' : 'alis_faturalari';
+    const vknCol = type === 'satis' ? 'tc_vkn' : 'tedarikci_vkn';
     if (uuid) {
       const rs = await client.execute({
         sql: `SELECT id FROM ${table} WHERE company_id = ? AND gib_uuid = ? LIMIT 1`,
-        args: [companyId, uuid]
+        args: [companyId, String(uuid).trim()]
       });
       if (rs.rows.length > 0) return true;
     }
 
-    if (faturaNo) {
-      const rs = await client.execute({
-        sql: `SELECT id FROM ${table} WHERE company_id = ? AND fatura_no = ? LIMIT 1`,
-        args: [companyId, faturaNo]
-      });
-      if (rs.rows.length > 0) return true;
+    const cleanNo = String(faturaNo || '').trim();
+    const cleanVkn = String(partyVkn || '').trim();
+    if (cleanNo) {
+      if (cleanVkn && cleanVkn !== '-') {
+        const rs = await client.execute({
+          sql: `SELECT id FROM ${table} WHERE company_id = ? AND LOWER(TRIM(fatura_no)) = LOWER(?) AND TRIM(${vknCol}) = ? LIMIT 1`,
+          args: [companyId, cleanNo, cleanVkn]
+        });
+        if (rs.rows.length > 0) return true;
+      } else {
+        const rs = await client.execute({
+          sql: `SELECT id FROM ${table} WHERE company_id = ? AND LOWER(TRIM(fatura_no)) = LOWER(?) LIMIT 1`,
+          args: [companyId, cleanNo]
+        });
+        if (rs.rows.length > 0) return true;
+      }
     }
 
     return false;
   }
 
-  // --- Yardımcı: UBL Invoice Ayrıştırma (Gelen Alış veya Giden Satış) ---
+  // --- Yardımcı: UBL Invoice Ayrıştırma (Tekil ublParser sarmalayıcısı) ---
   _extractUblInvoice(inv, uuid, defaultDocNo, xmlString, direction = 'incoming') {
-    const getText = (node) => (typeof node === 'object' && node !== null) ? (node['#text'] || '') : (node || '');
-    
-    // Alışta tedarikçi (Supplier), Satışta müşteri (Customer) karşı taraftır
-    const partyNode = direction === 'outgoing'
-      ? (inv['AccountingCustomerParty']?.['Party'] || inv['AccountingCustomerParty'])
-      : (inv['AccountingSupplierParty']?.['Party'] || inv['AccountingSupplierParty']);
-
-    let partyName = 'Bilinmiyor';
-    let partyVkn = '';
-
-    if (partyNode) {
-      const partyNameEl = Array.isArray(partyNode['PartyName']) ? partyNode['PartyName'][0] : partyNode['PartyName'];
-      partyName = getText(partyNameEl?.['Name']) || getText(partyNode['PartyLegalEntity']?.['RegistrationName']) || (getText(partyNode['Person']?.['FirstName']) + ' ' + getText(partyNode['Person']?.['FamilyName'])).trim();
-      
-      const idNode = partyNode['PartyIdentification'];
-      const idArray = Array.isArray(idNode) ? idNode : (idNode ? [idNode] : []);
-      for (const ident of idArray) {
-        const id = ident['ID'];
-        if (!id) continue;
-        const val = id['#text'] || id;
-        if (val) {
-          partyVkn = String(val).replace('.0', '');
-          break;
-        }
-      }
-    }
-
-    const faturaNo = getText(inv['ID']) || defaultDocNo || `FAT${Date.now()}`;
-    const issueDate = getText(inv['IssueDate']) || new Date().toISOString().split('T')[0];
-    const totals = inv['LegalMonetaryTotal'];
-    const totalAmount = parseFloat(getText(totals?.['PayableAmount'])) || 0;
-    let matrah = parseFloat(getText(totals?.['TaxExclusiveAmount'])) || 0;
-
-    let kdvTutari = 0;
-    let kdvOrani = 20;
-    let oivTutari = 0;
-    let kdv1 = 0;
-    let kdv10 = 0;
-    let kdv20 = 0;
-    let kdvTaxableAmount = 0;
-    let kdvBucketCount = 0;
-    const specialTaxAcc = createSpecialTaxAccumulator();
-
-    const taxTotal = inv['TaxTotal'];
-    const taxTotalArray = Array.isArray(taxTotal) ? taxTotal : (taxTotal ? [taxTotal] : []);
-    for (const tt of taxTotalArray) {
-      const subtotals = tt['TaxSubtotal'];
-      if (!subtotals) continue;
-      const subArr = Array.isArray(subtotals) ? subtotals : [subtotals];
-      let bestKdvWeight = -1;
-      for (const sub of subArr) {
-        const taxCat = sub['TaxCategory'];
-        const schemeObj = taxCat?.['TaxScheme'] || {};
-        const rawCode =
-          schemeObj?.['TaxTypeCode']?.['#text'] ??
-          schemeObj?.['TaxTypeCode'] ??
-          schemeObj?.['ID']?.['#text'] ??
-          schemeObj?.['ID'];
-        const taxCode = String(getText(rawCode) || '').trim();
-        const rawTaxName = `${getText(schemeObj?.['Name']) || ''} ${getText(taxCat?.['Name']) || ''}`
-          .toLocaleUpperCase('tr-TR')
-          .trim();
-        const amount = parseFloat(getText(sub['TaxAmount'])) || 0;
-        const percent = parseFloat(getText(sub['Percent'])) || parseFloat(getText(taxCat?.['Percent'])) || 0;
-        const taxable = parseFloat(getText(sub['TaxableAmount'])) || 0;
-
-        const isNamedSpecialTax =
-          /ÖİV|OIV|İLETİŞİM|ILETISIM|ÖTV|OTV|ÖZEL TÜKETİM|OZEL TUKETIM|KONAKLAMA|TELSİZ|TELSIZ|TÜKETİM VERGİSİ|TUKETIM VERGISI|BTV|DAMGA|BSMV|TRT/.test(
-            rawTaxName
-          );
-        const isKdv =
-          taxCode === '0015' ||
-          taxCode === '15' ||
-          (!taxCode && !isNamedSpecialTax && (!rawTaxName || /KDV|KATMA DEĞER|KATMA DEGER/.test(rawTaxName)));
-
-        if (isKdv) {
-          kdvTutari += amount;
-          if (percent > 0) {
-            const weight = taxable > 0 ? taxable : amount;
-            if (weight > bestKdvWeight) {
-              bestKdvWeight = weight;
-              kdvOrani = percent;
-            }
-            kdvTaxableAmount += taxable;
-            kdvBucketCount++;
-            if (percent === 1) kdv1 += amount;
-            else if (percent === 8 || percent === 10) kdv10 += amount;
-            else if (percent === 18 || percent === 20) kdv20 += amount;
-          }
-        } else {
-          // ÖİV (4080), Konaklama Vergisi (0059), Telsiz (8006/8007), ÖTV (0071) vb.
-          oivTutari += amount;
-          specialTaxAcc.add(taxCat, sub, getText);
-        }
-      }
-    }
-
-    // Vodafone / Telekom faturalarında KDV'den muaf Telsiz Kullanım Ücreti (TK Ruhsat/Kullanım)
-    // bazen TaxExclusiveAmount (matrah) içine veya doğrudan PayableAmount içine eklenir.
-    if (direction === 'incoming' && totalAmount > 0 && kdvTutari > 0) {
-      if (kdvBucketCount === 1 && kdvTaxableAmount > 0 && matrah > kdvTaxableAmount + 0.02) {
-        matrah = Math.round(kdvTaxableAmount * 100) / 100;
-      }
-      const fark = Math.round((totalAmount - matrah - kdvTutari - oivTutari) * 100) / 100;
-      if (fark > 0.02) {
-        oivTutari = Math.round((oivTutari + fark) * 100) / 100;
-      }
-    }
-
-    const specialTaxSplit = specialTaxAcc.result(oivTutari);
-
-    const lines = inv['InvoiceLine'];
-    const lineArr = Array.isArray(lines) ? lines : (lines ? [lines] : []);
-    const itemsText = lineArr.map(l => {
-      return getText(l?.['Item']?.['Name']) || 
-             getText(l?.['Item']?.['Description']) || 
-             getText(l?.['Item']?.['SellersItemIdentification']?.['ID']) ||
-             getText(l?.['Item']?.['BuyersItemIdentification']?.['ID']) ||
-             '';
-    }).filter(Boolean).join(', ');
-
-    const rawItems = lineArr.map(l => {
-      const q = parseFloat(getText(l?.['InvoicedQuantity'])) || 1;
-      const p = parseFloat(getText(l?.['Price']?.['PriceAmount'])) || (parseFloat(getText(l?.['LineExtensionAmount'])) / q) || 0;
-      const itemName = getText(l?.['Item']?.['Name']) || 
-                       getText(l?.['Item']?.['Description']) || 
-                       getText(l?.['Item']?.['SellersItemIdentification']?.['ID']) ||
-                       getText(l?.['Item']?.['BuyersItemIdentification']?.['ID']) ||
-                       'Mal/Hizmet';
-      return {
-        name: itemName,
-        urunAdi: itemName,
-        qty: q,
-        miktar: q,
-        price: p,
-        birimFiyat: p,
-        barcode: getText(l?.['Item']?.['SellersItemIdentification']?.['ID']) || getText(l?.['Item']?.['StandardItemIdentification']?.['ID']) || ''
-      };
-    });
-
-    return {
-      uuid,
-      faturaNo,
-      faturaTarihi: issueDate,
-      tedarikciAdi: partyName || 'Bilinmeyen Tedarikçi',
-      tedarikciVkn: partyVkn || '-',
-      aliciAdi: partyName || 'Bilinmeyen Müşteri',
-      aliciVkn: partyVkn || '-',
-      toplamTutar: totalAmount,
-      matrah,
-      kdvOrani,
-      kdvTutari,
-      oivTutari,
-      otvTutari: specialTaxSplit.otvTutari,
-      konaklamaVergisi: specialTaxSplit.konaklamaVergisi,
-      vergiDetayJson: specialTaxSplit.vergiDetayJson,
-      kdv1,
-      kdv10,
-      kdv20,
-      faturaAciklama: itemsText || (direction === 'outgoing' ? 'Otomatik Satış Faturası' : 'Otomatik Alış Faturası'),
-      items: rawItems,
-      direction
-    };
+    const wrapped = inv?.Invoice || inv?.CreditNote ? inv : { Invoice: inv };
+    return parseUblDocument(wrapped, { direction, defaultDocNo, uuid });
   }
 
   async _matchExpenseCodeFromCompanyPlan(companyId, rawInvoiceText) {
@@ -911,18 +731,27 @@ class AutoInvoiceFetcherService {
       );
     }
 
-    const desc = isIsletme 
-      ? `İşletme Gideri (${data.faturaNo}) - ${data.faturaAciklama || 'Alış'}` 
+    const desc = isIsletme
+      ? `İşletme Gideri (${data.faturaNo}) - ${data.faturaAciklama || 'Alış'}`
       : `Otomatik Alış Faturası (${data.faturaNo})`;
 
     // Alış Faturalarına Ekle
     const oivVal = Number(data.oivTutari) || 0;
     const kdvVal = Number(data.kdvTutari) || 0;
-    const kdvOranVal = Number(data.kdvOrani) || 20;
-    const matrahVal = Number(data.matrah) || Math.max(0, Math.round((payable - kdvVal - oivVal) * 100) / 100);
+    const kdvOranVal = data.kdvOrani !== undefined && data.kdvOrani !== null ? Number(data.kdvOrani) : (kdvVal > 0 ? 20 : 0);
+    const tevkifatOranVal = String(data.tevkifatOrani || '0');
+    const tevkifatVal = Number(data.tevkifatTutari) || 0;
+    const stopajOranVal = String(data.stopajOrani || '0');
+    const stopajVal = Number(data.stopajTutari) || 0;
+    const matrahVal = Number(data.matrah) || Math.max(0, Math.round((payable + tevkifatVal + stopajVal - kdvVal - oivVal) * 100) / 100);
     const kdv1Val = Number(data.kdv1) || (kdvOranVal === 1 ? kdvVal : 0);
     const kdv10Val = Number(data.kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0);
     const kdv20Val = Number(data.kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0);
+    const faturaTipiVal = data.faturaTipi || (data.isIade ? 'IADE' : 'SATIS');
+    const isIadeInv = Boolean(data.isIade || faturaTipiVal === 'IADE');
+    const paraBirimiVal = data.paraBirimi || data.currencyCode || 'TRY';
+    const dovizKuruVal = Number(data.dovizKuru) || 1;
+    const dovizTutariVal = data.dovizTutari !== undefined && data.dovizTutari !== null ? Number(data.dovizTutari) : null;
 
     await client.execute({
       sql: `INSERT INTO alis_faturalari 
@@ -931,8 +760,8 @@ class AutoInvoiceFetcherService {
          stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, 
          aciklama, olusturma_tarihi, company_id, gib_uuid, kdv1, kdv10, kdv20, oiv_tutari,
-         otv_tutari, konaklama_vergisi, vergi_detay_json) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', 0, '0', 0, ?, null, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         otv_tutari, konaklama_vergisi, vergi_detay_json, fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, ?, ?, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
         data.faturaNo,
@@ -944,7 +773,13 @@ class AutoInvoiceFetcherService {
         kdvOranVal,
         kdvVal,
         matrahVal,
+        tevkifatOranVal,
+        tevkifatVal,
+        stopajOranVal,
+        stopajVal,
         muhasebeKodu,
+        data.pdfDosya || null,
+        data.pdfDosyaAdi || null,
         payable,
         cariId,
         desc,
@@ -957,34 +792,44 @@ class AutoInvoiceFetcherService {
         oivVal,
         Number(data.otvTutari) || 0,
         Number(data.konaklamaVergisi) || 0,
-        data.vergiDetayJson || null
+        data.vergiDetayJson || null,
+        faturaTipiVal,
+        paraBirimiVal,
+        dovizKuruVal,
+        dovizTutariVal
       ]
     });
 
-    // Cari Deftere Ekle
+    // Cari Deftere Ekle (İade faturası ise yönü ters: 'alis_iade')
     if (cariId) {
       const chId = 'ch_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
+      const islemTuru = isIadeInv ? 'alis_iade' : 'alis_faturasi';
       await client.execute({
-        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi)
-              VALUES (?, ?, ?, ?, 'alis_faturasi', ?, ?, ?, ?)`,
+        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, doviz_turu, doviz_tutar, doviz_kuru)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           chId,
           companyId,
           cariId,
           data.faturaTarihi,
+          islemTuru,
           payable,
-          `${data.faturaNo} nolu ${isIsletme ? 'işletme gider' : 'alış'} faturası`,
+          `${data.faturaNo} nolu ${isIadeInv ? 'alış iade' : (isIsletme ? 'işletme gider' : 'alış')} faturası`,
           id,
-          new Date().toISOString().split('T')[0]
+          new Date().toISOString().split('T')[0],
+          paraBirimiVal !== 'TRY' ? paraBirimiVal : null,
+          dovizTutariVal,
+          paraBirimiVal !== 'TRY' ? dovizKuruVal : null
         ]
       }).catch(err => console.warn('Cari hareket eklenemedi:', err.message));
     }
 
-    // Stok Hareketi (Bilanço Stok Hesapları İçin)
+    // Stok Hareketi (Bilanço Stok Hesapları İçin — Alış İade ise CIKIS olur)
     if (!isIsletme && stockSyncService.isStockAccount(muhasebeKodu) && data.items && data.items.length > 0) {
       await stockSyncService.syncInvoiceStockMovements(companyId, {
         faturaId: id,
         faturaTipi: 'alis',
+        isIade: isIadeInv,
         items: data.items,
         faturaNo: data.faturaNo,
         faturaTarihi: data.faturaTarihi,
@@ -1037,6 +882,27 @@ class AutoInvoiceFetcherService {
       ? `İşletme Geliri (${data.faturaNo}) - ${data.faturaAciklama || 'Satış'}`
       : `Otomatik Satış Faturası (${data.faturaNo})`;
 
+    const kdvVal = Number(data.kdvTutari) || 0;
+    const kdvOranVal = data.kdvOrani !== undefined && data.kdvOrani !== null ? Number(data.kdvOrani) : (kdvVal > 0 ? 20 : 0);
+    const tevkifatOranVal = String(data.tevkifatOrani || '0');
+    const tevkifatVal = Number(data.tevkifatTutari) || 0;
+    const stopajOranVal = String(data.stopajOrani || '0');
+    const stopajVal = Number(data.stopajTutari) || 0;
+    const oivVal = Number(data.oivTutari) || 0;
+    const matrahVal = Number(data.matrah) || Math.max(0, Math.round((payable + tevkifatVal + stopajVal - kdvVal - oivVal) * 100) / 100);
+    const kdv1Val = Number(data.kdv1) || (kdvOranVal === 1 ? kdvVal : 0);
+    const kdv10Val = Number(data.kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0);
+    const kdv20Val = Number(data.kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0);
+    const faturaTipiVal = data.faturaTipi || (data.isIade ? 'IADE' : 'SATIS');
+    const isIadeInv = Boolean(data.isIade || faturaTipiVal === 'IADE');
+    const paraBirimiVal = data.paraBirimi || data.currencyCode || 'TRY';
+    const dovizKuruVal = Number(data.dovizKuru) || 1;
+    const dovizTutariVal = data.dovizTutari !== undefined && data.dovizTutari !== null ? Number(data.dovizTutari) : null;
+
+    if (!isIsletme && isIadeInv && muhasebeKodu === '600.01.020') {
+      muhasebeKodu = '610.01.020';
+    }
+
     // Satış Faturalarına Ekle
     await client.execute({
       sql: `INSERT INTO satis_faturalari 
@@ -1044,8 +910,10 @@ class AutoInvoiceFetcherService {
          alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
          stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, 
-         aciklama, olusturma_tarihi, company_id, gib_uuid) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?)`,
+         aciklama, olusturma_tarihi, company_id, gib_uuid,
+         kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, vergi_detay_json,
+         fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
         data.faturaNo,
@@ -1053,34 +921,54 @@ class AutoInvoiceFetcherService {
         data.aliciAdi,
         data.aliciVkn,
         payable,
-        data.kdvOrani || 20,
-        data.kdvTutari || 0,
-        data.matrah || (payable - (data.kdvTutari || 0)),
+        kdvOranVal,
+        kdvVal,
+        matrahVal,
+        tevkifatOranVal,
+        tevkifatVal,
+        stopajOranVal,
+        stopajVal,
         muhasebeKodu,
         payable,
         cariId,
         desc,
-        new Date().toISOString(),
+        new Date().toISOString().split('T')[0],
         companyId,
-        data.uuid
+        data.uuid,
+        kdv1Val,
+        kdv10Val,
+        kdv20Val,
+        oivVal,
+        Number(data.otvTutari) || 0,
+        Number(data.konaklamaVergisi) || 0,
+        data.vergiDetayJson || null,
+        faturaTipiVal,
+        paraBirimiVal,
+        dovizKuruVal,
+        dovizTutariVal
       ]
     });
 
-    // Cari Deftere Ekle (Satış Faturası Borç/Alacak Hareketi)
+    // Cari Deftere Ekle (Satış İade ise 'satis_iade')
     if (cariId) {
       const chId = 'ch_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
+      const islemTuru = isIadeInv ? 'satis_iade' : 'satis_faturasi';
       await client.execute({
-        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi)
-              VALUES (?, ?, ?, ?, 'satis_faturasi', ?, ?, ?, ?)`,
+        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, doviz_turu, doviz_tutar, doviz_kuru)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           chId,
           companyId,
           cariId,
           data.faturaTarihi,
+          islemTuru,
           payable,
-          `${data.faturaNo} nolu ${isIsletme ? 'işletme gelir' : 'satış'} faturası`,
+          `${data.faturaNo} nolu ${isIadeInv ? 'satış iade' : (isIsletme ? 'işletme gelir' : 'satış')} faturası`,
           id,
-          new Date().toISOString().split('T')[0]
+          new Date().toISOString().split('T')[0],
+          paraBirimiVal !== 'TRY' ? paraBirimiVal : null,
+          dovizTutariVal,
+          paraBirimiVal !== 'TRY' ? dovizKuruVal : null
         ]
       }).catch(err => console.warn('Cari hareket eklenemedi:', err.message));
     }
@@ -1099,6 +987,9 @@ class AutoInvoiceFetcherService {
   // --- Telegram Bildirimi Hazırla ve Gönder ---
   async _sendTelegramNotification(companyId, newInvoices, provider, isIsletme = false) {
     try {
+      if (!telegramBotService.isRunning || Number(telegramBotService.companyId) !== Number(companyId)) {
+        return;
+      }
       const compRs = await client.execute({
         sql: 'SELECT name FROM companies WHERE id = ?',
         args: [companyId]
@@ -1129,7 +1020,7 @@ class AutoInvoiceFetcherService {
         msg += `_...ve ${newInvoices.length - 6} adet daha belge._\n\n`;
       }
 
-      msg += isIsletme 
+      msg += isIsletme
         ? `✅ Faturalar İşletme Defteri Gelir & Gider listelerine eklenmiş, Luca Hızlı Fiş için hazır hale getirilmiştir.`
         : `✅ Faturalar Alış ve Satış listelerinize eklenmiş ve carilerine işlenmiştir.`;
 

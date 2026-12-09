@@ -1,11 +1,13 @@
 runtime: nodejs20
-instance_class: F1
+instance_class: F2
+entrypoint: node api/index.js
 
 env_variables:
   NODE_ENV: 'production'
   PORT: '8080'
   TURSO_URL: 'libsql://fatura-alper75.aws-eu-west-1.turso.io'
-  TURSO_AUTH_TOKEN: 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3NzQ5NTAwMDgsImlkIjoiMDE5ZDQzNDItZmMwMS03MDE0LTkwMmUtYWI2ODlhM2E1ZTNhIiwicmlkIjoiMTQxMjQwNzItZjFhNS00MGY2LThiZDItMjAxOTg5YWQwNDc3In0.Sf5y6Bq-WBJGdjiqnjUn2JaBYkI6PfiObzWOZTa0rmB7HTtmwqT_4PPUb24ObXOIRqhmVkzx1i0SZdtykL8PCA'
+  # TURSO_AUTH_TOKEN ve JWT_SECRET değerlerini güvenlik için repoya yazmayın;
+  # Google Cloud Secret Manager veya deploy ortam değişkeni olarak tanımlayın.
 
 handlers:
   - url: /.*

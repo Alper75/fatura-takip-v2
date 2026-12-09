@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useAuthAndCompanies } from './hooks/useAuthAndCompanies';
 import { usePersonelIK } from './hooks/usePersonelIK';
 import { useCariBanka } from './hooks/useCariBanka';
@@ -55,8 +56,15 @@ interface AppContextType {
   // ==================== CARİ HAREKET (LEDGER) ====================
   cariHareketler: CariHareket[];
   addCariHareket: (hareket: Omit<CariHareket, 'id' | 'olusturmaTarihi'>) => void;
+  addCariHareketBulk: (
+    items: Array<Omit<CariHareket, 'id' | 'olusturmaTarihi'> & { id?: string; islemHash?: string | null }>,
+    options?: { deduplicate?: boolean }
+  ) => Promise<{ success: boolean; insertedCount: number; skippedCount: number }>;
   updateCariHareket: (id: string, data: Partial<CariHareket>) => void;
   deleteCariHareket: (id: string) => void;
+  deleteCariHareketBulk: (ids: string[]) => Promise<void>;
+  fetchCariHareketler: () => Promise<void>;
+  fetchBankaHesaplari: () => Promise<void>;
   hesaplaCariBakiye: (cariId: string) => CariBakiyeOzet;
 
   // ==================== SATIÅ FATURALARI ====================
@@ -114,7 +122,7 @@ interface AppContextType {
   addCekSenet: (data: CekSenetFormData) => void;
   updateCekSenet: (id: string, data: CekSenetFormData) => void;
   deleteCekSenet: (id: string) => void;
-  updateCekSenetDurum: (id: string, durum: 'bekliyor' | 'odendi' | 'karsiliksiz') => void;
+  updateCekSenetDurum: (id: string, durum: 'bekliyor' | 'odendi' | 'karsiliksiz', bankaId?: string) => void;
   isCekSenetDrawerOpen: boolean;
   openCekSenetDrawer: (id?: string) => void;
   closeCekSenetDrawer: () => void;
@@ -227,6 +235,7 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   // ==================== VIEW & DRAWER STATE ====================
+  const queryClient = useQueryClient();
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
   const [isSatisDrawerOpen, setIsSatisDrawerOpen] = useState(false);
   const [isAlisDrawerOpen, setIsAlisDrawerOpen] = useState(false);
@@ -265,6 +274,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const teklifLucaHook = useTeklifSiparisLuca();
 
   resetAllRef.current = () => {
+    queryClient.clear();
     personelHook.setPersonnel([]);
     personelHook.setCurrentPersonnel(null);
     cariBankaHook.setCariler([]);
@@ -379,15 +389,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         personelHook.fetchLeaves();
         personelHook.fetchRequests();
         personelHook.fetchPointages();
-      }
-      authHook.fetchCompanies();
-      if (authHook.user?.role === 'personnel') {
+      } else if (authHook.user?.role === 'personnel') {
         personelHook.fetchMyPersonnel();
         personelHook.fetchLeaves();
         personelHook.fetchRequests();
         personelHook.fetchPointages();
       }
-      teklifLucaHook.fetchLucaAccounts();
     } catch (e) {
       console.error('Veri yükleme hatası:', e);
     }
@@ -399,14 +406,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     personelHook.fetchRequests,
     personelHook.fetchPointages,
     personelHook.fetchMyPersonnel,
-    authHook.fetchCompanies,
-    teklifLucaHook.fetchLucaAccounts,
-    teklifLucaHook.fetchTeklifler,
-    teklifLucaHook.fetchSiparisler,
   ]);
 
   useEffect(() => {
-    if (authHook.isAuthenticated) {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const isPublicRoute = Boolean(params?.get('teklif') || params?.get('mutabakat'));
+    if (authHook.isAuthenticated && !isPublicRoute) {
       authHook.fetchCompanies();
       loadAllData();
     }

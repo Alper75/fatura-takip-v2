@@ -56,6 +56,8 @@ export function CariEkstreDrawer() {
   const islemTurLabel: Record<IslemTuru, { text: string; color: string; icon: any }> = {
     'satis_faturasi': { text: 'Satış Faturası', color: 'text-indigo-600 bg-indigo-50 border-indigo-100', icon: Receipt },
     'alis_faturasi': { text: 'Alış Faturası', color: 'text-emerald-600 bg-emerald-50 border-emerald-100', icon: Receipt },
+    'satis_iade': { text: 'Satış İade Faturası', color: 'text-amber-700 bg-amber-50 border-amber-200', icon: Receipt },
+    'alis_iade': { text: 'Alış İade Faturası', color: 'text-purple-700 bg-purple-50 border-purple-200', icon: Receipt },
     'tahsilat': { text: 'Tahsilat (Bize Ödenen)', color: 'text-green-600 bg-green-50 border-green-100', icon: ArrowDownRight },
     'odeme': { text: 'Ödeme (Bizim Ödediğimiz)', color: 'text-orange-600 bg-orange-50 border-orange-100', icon: ArrowUpRight },
     'cek_senet_alinan': { text: 'Alınan Çek / Senet', color: 'text-blue-600 bg-blue-50 border-blue-100', icon: ArrowDownRight },
@@ -88,7 +90,7 @@ export function CariEkstreDrawer() {
       tutar: parseFloat(tutar),
       aciklama: aciklama || (islemTipi === 'tahsilat' ? 'Nakit/Banka Tahsilat' : 'Nakit/Banka Ödeme'),
       dekontDosya: null,
-      bankaId: bankaId || null
+      bankaId: bankaId && bankaId !== 'nakit' ? bankaId : null
     });
     
     toast.success('İşlem ekstresi başarıyla kaydedildi.');

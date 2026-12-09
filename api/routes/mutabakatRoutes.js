@@ -9,14 +9,22 @@ import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
 import { authMiddleware } from '../auth.js';
 import { upload, uploadsDir, n } from '../utils/shared.js';
+import { saveBase64File } from '../services/fileStorage.js';
 
 const router = express.Router();
 
 router.get('/api/mutabakatlar', authMiddleware, async (req, res) => {
   try {
+    // Liste sorgusunda çoklu-MB Base64 muavin içeriklerini çekmeyip yalnızca varlık bayrağını döner (300 MB yanıt şişmesini önler)
     const rs = await client.execute({
       sql: `
-        SELECT m.*, c.unvan as cariUnvan, c.vkn_tckn as cariVkn, c.eposta as cariEposta, c.telefon as cariTelefon, c.muhasebe_kodu as cariMuhasebeKodu
+        SELECT
+          m.id, m.company_id, m.cari_id, m.donem, m.tip, m.borc, m.alacak, m.bakiye,
+          m.durum, m.token, m.gonderim_tarihi, m.yanit_tarihi, m.aciklama,
+          m.kullanici_muavin_path, m.karsi_muavin_path, m.karsi_muavin_filename,
+          m.ai_analiz_sonucu, m.olusturma_tarihi,
+          CASE WHEN m.karsi_muavin_data IS NOT NULL AND m.karsi_muavin_data != '' THEN '__STORED__' ELSE NULL END as karsi_muavin_data,
+          c.unvan as cariUnvan, c.vkn_tckn as cariVkn, c.eposta as cariEposta, c.telefon as cariTelefon, c.muhasebe_kodu as cariMuhasebeKodu
         FROM mutabakatlar m
         LEFT JOIN cariler c ON m.cari_id = c.id
         WHERE m.company_id = ?
@@ -225,37 +233,57 @@ router.post('/api/mutabakatlar/bulk', authMiddleware, async (req, res) => {
       if (!cols.includes('kullanici_muavin_data')) await client.execute('ALTER TABLE mutabakatlar ADD COLUMN kullanici_muavin_data TEXT');
     } catch (_) { /* already exist */ }
 
-    // Store admin muavin as base64 in DB (survives Vercel restarts)
-    let muavinData = null;
+    // Kendi muavin dosyamızı her satıra kopyalamak yerine TEK SEFER kaydet (VM'de diske, geçici konteynerde Base64)
+    let sharedMuavinPath = null;
+    let sharedMuavinData = null;
     if (bizeAitMuavinBase64) {
-      muavinData = bizeAitMuavinBase64;
+      const savedRef = saveBase64File(bizeAitMuavinBase64, `biz_muavin_${Date.now()}.xlsx`, 'mutabakat');
+      if (savedRef && String(savedRef).startsWith('/uploads/')) {
+        sharedMuavinPath = String(savedRef).replace(/^\/uploads\//, '');
+      } else {
+        sharedMuavinData = savedRef;
+      }
+    }
+
+    // Şirketin tüm carilerini tek sorguda belleğe al (N+1 sorgu fırtınasını önle)
+    const allCarilerRs = await client.execute({
+      sql: 'SELECT id, unvan, eposta, telefon, muhasebe_kodu, vkn_tckn FROM cariler WHERE company_id = ?',
+      args: [req.user.companyId]
+    });
+    const cariById = new Map();
+    const cariByCode = new Map();
+    const cariByVkn = new Map();
+    for (const c of allCarilerRs.rows || []) {
+      cariById.set(String(c.id), c);
+      if (c.muhasebe_kodu) cariByCode.set(String(c.muhasebe_kodu).trim(), c);
+      if (c.vkn_tckn) cariByVkn.set(String(c.vkn_tckn).trim(), c);
     }
 
     const created = [];
+    const insertStmts = [];
+    const cariUpdateStmts = [];
     let notFoundCount = 0;
     let noEmailCount = 0;
 
     for (const row of mutabakatlar) {
-      let rsCari;
+      let cari = null;
       if (row.cariId) {
-        rsCari = await client.execute({
-          sql: 'SELECT id, unvan, eposta, telefon FROM cariler WHERE id = ? AND company_id = ?',
-          args: [row.cariId, req.user.companyId]
-        });
-      } else {
-        rsCari = await client.execute({
-          sql: 'SELECT id, unvan, eposta, telefon FROM cariler WHERE (muhasebe_kodu = ? OR vkn_tckn = ? OR vkn_tckn = ?) AND company_id = ?',
-          args: [row.muhasebeKodu || '', row.muhasebeKodu || '', row.vknTckn || '', req.user.companyId]
-        });
+        cari = cariById.get(String(row.cariId)) || null;
+      }
+      if (!cari && row.muhasebeKodu) {
+        const mk = String(row.muhasebeKodu).trim();
+        cari = cariByCode.get(mk) || cariByVkn.get(mk) || null;
+      }
+      if (!cari && row.vknTckn) {
+        cari = cariByVkn.get(String(row.vknTckn).trim()) || null;
       }
 
-      if (rsCari.rows.length > 0) {
-        const cari = rsCari.rows[0];
+      if (cari) {
         const finalEmail = (row.eposta !== undefined ? row.eposta : cari.eposta) || '';
         const finalPhone = (row.telefon !== undefined ? row.telefon : cari.telefon) || '';
 
         if ((row.eposta && row.eposta !== cari.eposta) || (row.telefon && row.telefon !== cari.telefon)) {
-          await client.execute({
+          cariUpdateStmts.push({
             sql: 'UPDATE cariler SET eposta = COALESCE(?, eposta), telefon = COALESCE(?, telefon) WHERE id = ? AND company_id = ?',
             args: [row.eposta || null, row.telefon || null, cari.id, req.user.companyId]
           });
@@ -272,10 +300,10 @@ router.post('/api/mutabakatlar/bulk', authMiddleware, async (req, res) => {
         const token = crypto.randomBytes(32).toString('hex');
         const id = 'm' + Date.now() + Math.random().toString(36).substr(2, 5);
 
-        await client.execute({
-          sql: `INSERT INTO mutabakatlar (id, company_id, cari_id, donem, tip, borc, alacak, bakiye, token, aciklama, kullanici_muavin_data, durum) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          args: [id, req.user.companyId, cari.id, row.donem, row.tip || 'CARI', row.borc || 0, row.alacak || 0, row.bakiye || 0, token, row.aciklama || '', muavinData, 'Bekliyor']
+        insertStmts.push({
+          sql: `INSERT INTO mutabakatlar (id, company_id, cari_id, donem, tip, borc, alacak, bakiye, token, aciklama, kullanici_muavin_path, kullanici_muavin_data, durum)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [id, req.user.companyId, cari.id, row.donem, row.tip || 'CARI', row.borc || 0, row.alacak || 0, row.bakiye || 0, token, row.aciklama || '', sharedMuavinPath, sharedMuavinData, 'Bekliyor']
         });
 
         created.push({ id, unvan: cari.unvan, eposta: finalEmail, telefon: finalPhone, token });
@@ -284,8 +312,16 @@ router.post('/api/mutabakatlar/bulk', authMiddleware, async (req, res) => {
       }
     }
 
-    res.json({ 
-      success: true, 
+    if (cariUpdateStmts.length > 0) {
+      await client.batch(cariUpdateStmts, 'write');
+    }
+    const CHUNK = 100;
+    for (let i = 0; i < insertStmts.length; i += CHUNK) {
+      await client.batch(insertStmts.slice(i, i + CHUNK), 'write');
+    }
+
+    res.json({
+      success: true,
       created,
       notFoundCount,
       noEmailCount,
@@ -297,14 +333,16 @@ router.post('/api/mutabakatlar/bulk', authMiddleware, async (req, res) => {
   }
 });
 
-// Mutabakat Public View
+// Mutabakat Public View (Dış müşteriye yalnızca mutabakat özeti açılır; şirket içi muavin ve AI analiz gizli tutulur!)
 router.get('/api/public/mutabakat/:token', async (req, res) => {
   const { token } = req.params;
   try {
     const rs = await client.execute({
-      sql: `SELECT m.*, c.unvan, co.name as company_name, co.tax_no as company_vkn, co.address as company_address
-            FROM mutabakatlar m 
-            JOIN cariler c ON m.cari_id = c.id 
+      sql: `SELECT
+              m.id, m.donem, m.tip, m.borc, m.alacak, m.bakiye, m.durum, m.aciklama, m.gonderim_tarihi, m.yanit_tarihi,
+              c.unvan, co.name as company_name, co.tax_no as company_vkn, co.address as company_address
+            FROM mutabakatlar m
+            JOIN cariler c ON m.cari_id = c.id
             JOIN companies co ON m.company_id = co.id
             WHERE m.token = ?`,
       args: [token]
@@ -318,34 +356,55 @@ router.get('/api/public/mutabakat/:token', async (req, res) => {
 
 router.post('/api/public/mutabakat/:token/respond', async (req, res) => {
   const { token } = req.params;
-  const { durum, aciklama, muavinBase64, muavinFileName } = req.body;
+  const { durum, aciklama, muavinBase64, muavinFileName } = req.body || {};
+
+  const ALLOWED_STATUSES = ['Onaylandı', 'Reddedildi', 'Mutabıkız', 'Mutabık Değiliz'];
+  if (!durum || !ALLOWED_STATUSES.includes(String(durum))) {
+    return res.status(400).json({ success: false, message: 'Geçersiz mutabakat yanıt durumu.' });
+  }
 
   try {
-    // Ensure new columns exist (safe migration on first access)
-    try {
-      const colInfo = await client.execute('PRAGMA table_info(mutabakatlar)');
-      const cols = colInfo.rows.map(r => r.name);
-      if (!cols.includes('karsi_muavin_data')) await client.execute('ALTER TABLE mutabakatlar ADD COLUMN karsi_muavin_data TEXT');
-      if (!cols.includes('karsi_muavin_filename')) await client.execute('ALTER TABLE mutabakatlar ADD COLUMN karsi_muavin_filename TEXT');
-      if (!cols.includes('kullanici_muavin_data')) await client.execute('ALTER TABLE mutabakatlar ADD COLUMN kullanici_muavin_data TEXT');
-    } catch (_) { /* already exist */ }
+    const existingRs = await client.execute({
+      sql: 'SELECT id, durum, aciklama FROM mutabakatlar WHERE token = ? LIMIT 1',
+      args: [token]
+    });
+    const existing = existingRs.rows[0];
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Mutabakat kaydı bulunamadı.' });
+    }
+    if (existing.durum && existing.durum !== 'Bekliyor') {
+      return res.status(400).json({ success: false, message: 'Bu mutabakat talebi daha önce yanıtlanmış.' });
+    }
 
-    // Store file as base64 in DB (survives Vercel restarts)
+    let karsiPath = null;
     let muavinData = null;
     let muavinName = null;
     if (muavinBase64) {
-      muavinData = muavinBase64; // keep full data URI including header
-      muavinName = muavinFileName || `karsi_muavin_${Date.now()}.xlsx`;
+      muavinName = path.basename(String(muavinFileName || `karsi_muavin_${Date.now()}.xlsx`));
+      const savedRef = saveBase64File(muavinBase64, muavinName, 'mutabakat');
+      if (savedRef && String(savedRef).startsWith('/uploads/')) {
+        karsiPath = String(savedRef).replace(/^\/uploads\//, '');
+      } else {
+        muavinData = savedRef;
+      }
     }
 
+    // Gönderenin orijinal BA/BS açıklamasını ezmeden karşı tarafın yanıt notunu ekle
+    const senderNote = String(existing.aciklama || '').trim();
+    const replyNote = String(aciklama || '').trim();
+    const mergedAciklama = replyNote
+      ? (senderNote ? `${senderNote} | [Karşı Taraf Notu]: ${replyNote}` : replyNote)
+      : senderNote;
+
     await client.execute({
-      sql: `UPDATE mutabakatlar 
-            SET durum = ?, aciklama = ?, 
+      sql: `UPDATE mutabakatlar
+            SET durum = ?, aciklama = ?,
+                karsi_muavin_path = COALESCE(?, karsi_muavin_path),
                 karsi_muavin_data = COALESCE(?, karsi_muavin_data),
                 karsi_muavin_filename = COALESCE(?, karsi_muavin_filename),
-                yanit_tarihi = CURRENT_TIMESTAMP 
-            WHERE token = ?`,
-      args: [durum, aciklama || '', muavinData, muavinName, token]
+                yanit_tarihi = CURRENT_TIMESTAMP
+            WHERE token = ? AND durum = 'Bekliyor'`,
+      args: [durum, mergedAciklama, karsiPath, muavinData, muavinName, token]
     });
 
     res.json({ success: true });
@@ -364,37 +423,38 @@ router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) =>
     if (rs.rows.length === 0) return res.status(404).json({ success: false, message: 'Mutabakat bulunamadı.' });
     const mutabakat = rs.rows[0];
 
+    const resolveMuavinDiskPath = (relPath) => {
+      if (!relPath) return '';
+      const clean = String(relPath).replace(/^\/?uploads\//, '');
+      return path.join(uploadsDir, clean);
+    };
+    const bizDiskPath = resolveMuavinDiskPath(mutabakat.kullanici_muavin_path);
+    const karsiDiskPath = resolveMuavinDiskPath(mutabakat.karsi_muavin_path);
+
     // Check if at least the customer muavin is available (in DB or on disk)
-    const hasKarsiMuavin = mutabakat.karsi_muavin_data || (mutabakat.karsi_muavin_path && fs.existsSync(path.join(uploadsDir, mutabakat.karsi_muavin_path)));
-    const hasBizMuavin = mutabakat.kullanici_muavin_data || (mutabakat.kullanici_muavin_path && fs.existsSync(path.join(uploadsDir, mutabakat.kullanici_muavin_path)));
+    const hasKarsiMuavin = mutabakat.karsi_muavin_data || (karsiDiskPath && fs.existsSync(karsiDiskPath));
+    const hasBizMuavin = mutabakat.kullanici_muavin_data || (bizDiskPath && fs.existsSync(bizDiskPath));
 
     if (!hasKarsiMuavin || !hasBizMuavin) {
       return res.status(400).json({ success: false, message: 'Karşılaştırma için her iki muavin dosyası da mevcut olmalıdır. Lütfen karşı tarafın bir dosya yüklediğinden emin olun.' });
     }
 
-    // 1. Gemini Key & Model Çek
+    // 1. Yalnızca ilgili şirketin kendi Gemini Key & Model ayarını çek (şirketler arası anahtar sızıntısını engelle)
     const rsSettings = await client.execute({
-      sql: "SELECT setting_key, setting_value FROM company_settings WHERE (company_id = ? OR company_id = 1) AND setting_key IN ('gemini_api_key', 'gemini_model') ORDER BY (CASE WHEN company_id = ? THEN 0 ELSE 1 END)",
-      args: [req.user.companyId, req.user.companyId]
+      sql: "SELECT setting_key, setting_value FROM company_settings WHERE company_id = ? AND setting_key IN ('gemini_api_key', 'gemini_model')",
+      args: [req.user.companyId]
     });
-    
-    let apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
-    let aiModel = 'gemini-2.5-flash'; // default model
-    
+
+    let apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    let aiModel = 'gemini-2.5-flash';
+
     rsSettings.rows.forEach(r => {
       if (r.setting_key === 'gemini_api_key' && r.setting_value) apiKey = r.setting_value;
       if (r.setting_key === 'gemini_model' && r.setting_value) aiModel = r.setting_value;
     });
 
     if (!apiKey) {
-      const anyKeyRs = await client.execute({
-        sql: "SELECT setting_value FROM company_settings WHERE setting_key = 'gemini_api_key' AND setting_value IS NOT NULL AND setting_value != '' ORDER BY id DESC LIMIT 1"
-      }).catch(() => ({ rows: [] }));
-      if (anyKeyRs.rows.length > 0) apiKey = anyKeyRs.rows[0].setting_value;
-    }
-    
-    if (!apiKey) {
-      return res.status(400).json({ success: false, message: 'Yapay zeka anahtarı (Gemini API Key) bulunamadı. Lütfen ayarlardan tanımlayın.' });
+      return res.status(400).json({ success: false, message: 'Yapay zeka anahtarı (Gemini API Key) bulunamadı. Lütfen ayarlardan bu şirket için tanımlayın.' });
     }
 
     // 2. Dosyaları Oku ve Parse Et (DB base64 öncelikli, fallback to disk)
@@ -411,8 +471,8 @@ router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) =>
       return [];
     };
 
-    const bizRows = readXlsxRows(mutabakat.kullanici_muavin_data, path.join(uploadsDir, mutabakat.kullanici_muavin_path || ''));
-    const karsiRows = readXlsxRows(mutabakat.karsi_muavin_data, path.join(uploadsDir, mutabakat.karsi_muavin_path || ''));
+    const bizRows = readXlsxRows(mutabakat.kullanici_muavin_data, bizDiskPath);
+    const karsiRows = readXlsxRows(mutabakat.karsi_muavin_data, karsiDiskPath);
 
     // 3. AI Analiz Promptu
     const prompt = `
@@ -440,7 +500,7 @@ router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) =>
     // 4. Gemini API Çağrısı
     const safeModelName = aiModel ? aiModel.trim() : 'gemini-2.5-flash';
     const safeApiKey = apiKey ? apiKey.trim() : '';
-    
+
     const geminiRes = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${safeModelName}:generateContent?key=${safeApiKey}`, {
       contents: [{ parts: [{ text: prompt }] }]
     }, { timeout: 30000 });
@@ -497,9 +557,10 @@ router.get('/api/mutabakatlar/:id/download-muavin', authMiddleware, async (req, 
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       return res.send(buffer);
     } else if (m.karsi_muavin_path) {
-      // Legacy: serve from disk
-      const filePath = path.join(uploadsDir, String(m.karsi_muavin_path));
-      if (fs.existsSync(filePath)) return res.download(filePath, String(m.karsi_muavin_path));
+      // Serve from persistent uploads directory
+      const cleanRel = String(m.karsi_muavin_path).replace(/^\/?uploads\//, '');
+      const filePath = path.join(uploadsDir, cleanRel);
+      if (fs.existsSync(filePath)) return res.download(filePath, m.karsi_muavin_filename || path.basename(cleanRel));
     }
     res.status(404).json({ success: false, message: 'Muavin dosyası bulunamadı. Müşteri bu mutabakat için bir dosya yüklememiş olabilir.' });
   } catch (e) {

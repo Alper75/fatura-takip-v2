@@ -164,23 +164,51 @@ export function MuhasebeFisInceleme() {
   };
 
   const generateDefaultMahsupRows = (fatura: AlisFatura, giderKoduParam?: string, karsiKoduParam?: string, kdvKoduParam?: string): MahsupSatir[] => {
-    const toplamTutar = parseFloat(String(fatura.toplamTutar || 0)) || 0;
-    const kdvOrani = parseFloat(String(fatura.kdvOrani || 20)) || 0;
-    const oivTutari = parseFloat(String(fatura.oivTutari || 0)) || 0;
-    const matrah = parseFloat(String(fatura.matrah || 0)) || Math.round(((toplamTutar - oivTutari) / (1 + kdvOrani / 100)) * 100) / 100;
-    const kdvTutari = parseFloat(String(fatura.kdvTutari || 0)) || Math.round((toplamTutar - oivTutari - matrah) * 100) / 100;
-    const stopajTutari = parseFloat(String(fatura.stopajTutari || 0)) || 0;
-    const tevkifatTutari = parseFloat(String(fatura.tevkifatTutari || 0)) || 0;
+    const rawToplam = parseFloat(String(fatura.toplamTutar || 0)) || 0;
+    const isIade = String(fatura.faturaTipi || '').toUpperCase() === 'IADE'
+      || rawToplam < 0
+      || /\biade\b/i.test(fatura.malHizmetAdi || '');
+    const toplamTutar = Math.abs(rawToplam);
+    const kdvOrani = fatura.kdvOrani !== undefined && fatura.kdvOrani !== null
+      ? (parseFloat(String(fatura.kdvOrani)) || 0)
+      : 20;
+    const oivTutari = Math.abs(parseFloat(String(fatura.oivTutari || 0)) || 0);
+    const rawMatrah = Math.abs(parseFloat(String(fatura.matrah || 0)) || 0);
+    const matrah = rawMatrah > 0
+      ? rawMatrah
+      : Math.round((Math.max(0, toplamTutar - oivTutari) / (1 + kdvOrani / 100)) * 100) / 100;
+    const rawKdv = Math.abs(parseFloat(String(fatura.kdvTutari || 0)) || 0);
+    const kdvTutari = (rawKdv > 0 || rawMatrah > 0)
+      ? rawKdv
+      : Math.round(Math.max(0, toplamTutar - oivTutari - matrah) * 100) / 100;
+    const stopajTutari = Math.abs(parseFloat(String(fatura.stopajTutari || 0)) || 0);
+    const tevkifatTutari = Math.abs(parseFloat(String(fatura.tevkifatTutari || 0)) || 0);
+
+    const k1 = Math.abs(parseFloat(String(fatura.kdv1 || 0)) || 0);
+    const k10 = Math.abs(parseFloat(String(fatura.kdv10 || 0)) || 0);
+    const k20 = Math.abs(parseFloat(String(fatura.kdv20 || 0)) || 0);
+    const getBucketKdvCode = (r: 1 | 10 | 20) => {
+      if (isIade) {
+        return kdvSettings?.alis_iade?.[String(r)] || (r === 1 ? '391.01' : r === 10 ? '391.10' : '391.20');
+      }
+      return getKdvAccountCode(r);
+    };
+    const multiKdvBuckets = [
+      { oran: 1, tutar: k1, kod: getBucketKdvCode(1) },
+      { oran: 10, tutar: k10, kod: getBucketKdvCode(10) },
+      { oran: 20, tutar: k20, kod: getBucketKdvCode(20) },
+    ].filter(b => b.tutar > 0.009);
+    const hasMultiKdv = multiKdvBuckets.length > 1;
 
     const plateNorm = String(fatura.vehiclePlate || '').trim().toUpperCase().replace(/\s+/g, '');
     const matchedVeh = plateNorm ? activeCompany?.vehicles?.find(v => String(v.plate || '').trim().toUpperCase().replace(/\s+/g, '') === plateNorm) : undefined;
     const isCommercialVeh = matchedVeh?.type === 'commercial';
 
-    const isVehicleExpense = !!fatura.hasKkeg || (!isCommercialVeh && (
-      !!fatura.vehiclePlate || 
+    const isVehicleExpense = !isIade && (!!fatura.hasKkeg || (!isCommercialVeh && (
+      !!fatura.vehiclePlate ||
       /akaryakıt|yakıt|benzin|motorin|bakım|onarım/i.test(fatura.malHizmetAdi || '') ||
       (fatura.aciklama || '').includes('%70 Gider')
-    ));
+    )));
 
     const resolveCompanyLeaf = (prefixes: string[], emptyPlanFallback: string) => {
       if (!lucaAccounts || lucaAccounts.length === 0) return emptyPlanFallback;
@@ -195,74 +223,104 @@ export function MuhasebeFisInceleme() {
     };
 
     const giderKodu = giderKoduParam || fatura.muhasebeKodu || resolveCompanyLeaf(['770'], isVehicleExpense ? '770.02.001' : '770.01.001');
-    const kdvKodu = kdvKoduParam || fatura.kdvHesapKodu || getKdvAccountCode(kdvOrani);
+    const kdvKodu = kdvKoduParam || fatura.kdvHesapKodu || (isIade
+      ? (kdvSettings?.alis_iade?.[String(kdvOrani)] || '391.20')
+      : getKdvAccountCode(kdvOrani));
     const karsiKodu = karsiKoduParam || fatura.karsiHesapKodu || resolveCompanyLeaf([fatura.cariId ? '320' : '100'], fatura.cariId ? '320.01' : '100.01');
     const kkegKodu = kdvSettings?.aracGiderKkegKodu || resolveCompanyLeaf(['689'], '689.01.001');
 
     const rows: MahsupSatir[] = [];
     let mNo = 1;
+    const pushSideRow = (kod: string, ad: string, debitOnNormal: number, creditOnNormal: number, aciklama: string) => {
+      rows.push({
+        id: `row_${Date.now()}_${mNo}`,
+        maddeNo: mNo++,
+        kod,
+        ad,
+        borc: isIade ? creditOnNormal : debitOnNormal,
+        alacak: isIade ? debitOnNormal : creditOnNormal,
+        aciklama
+      });
+    };
 
     if (isVehicleExpense) {
       const giderMatrah = Math.round(matrah * 0.7 * 100) / 100;
-      rows.push({
-        id: `row_${Date.now()}_${mNo}`,
-        maddeNo: mNo++,
-        kod: giderKodu,
-        ad: getAccountName(giderKodu),
-        borc: giderMatrah,
-        alacak: 0,
-        aciklama: `${fatura.malHizmetAdi || 'Mal/Hizmet'} (%70 Gider Payı)`
-      });
+      pushSideRow(
+        giderKodu,
+        getAccountName(giderKodu),
+        giderMatrah,
+        0,
+        `${fatura.malHizmetAdi || 'Mal/Hizmet'} (%70 Gider Payı)`
+      );
 
-      const giderKdv = Math.round(kdvTutari * 0.7 * 100) / 100;
-      if (giderKdv > 0) {
-        rows.push({
-          id: `row_${Date.now()}_${mNo}`,
-          maddeNo: mNo++,
-          kod: kdvKodu,
-          ad: `${getAccountName(kdvKodu)} (%${kdvOrani})`,
-          borc: giderKdv,
-          alacak: 0,
-          aciklama: `İndirilecek KDV %${kdvOrani} (%70 Pay)`
-        });
+      let giderKdvToplam = 0;
+      if (hasMultiKdv) {
+        for (const b of multiKdvBuckets) {
+          const bGider = Math.round(b.tutar * 0.7 * 100) / 100;
+          if (bGider > 0) {
+            giderKdvToplam = Math.round((giderKdvToplam + bGider) * 100) / 100;
+            pushSideRow(
+              b.kod,
+              `${getAccountName(b.kod)} (%${b.oran})`,
+              bGider,
+              0,
+              `İndirilecek KDV %${b.oran} (%70 Pay)`
+            );
+          }
+        }
+      } else {
+        giderKdvToplam = Math.round(kdvTutari * 0.7 * 100) / 100;
+        if (giderKdvToplam > 0) {
+          pushSideRow(
+            kdvKodu,
+            `${getAccountName(kdvKodu)} (%${kdvOrani})`,
+            giderKdvToplam,
+            0,
+            `İndirilecek KDV %${kdvOrani} (%70 Pay)`
+          );
+        }
       }
 
       const kkegMatrah = Math.round((matrah - giderMatrah) * 100) / 100;
-      const kkegKdv = Math.round((kdvTutari - giderKdv) * 100) / 100;
+      const kkegKdv = Math.round((kdvTutari - giderKdvToplam) * 100) / 100;
       const toplamKkeg = Math.round((kkegMatrah + kkegKdv) * 100) / 100;
 
       if (toplamKkeg > 0) {
-        rows.push({
-          id: `row_${Date.now()}_${mNo}`,
-          maddeNo: mNo++,
-          kod: kkegKodu,
-          ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
-          borc: toplamKkeg,
-          alacak: 0,
-          aciklama: `Binek Araç Kısıtı (%30 KKEG: Matrah ${kkegMatrah} TL + KDV ${kkegKdv} TL)`
-        });
+        pushSideRow(
+          kkegKodu,
+          getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
+          toplamKkeg,
+          0,
+          `Binek Araç Kısıtı (%30 KKEG: Matrah ${kkegMatrah} TL + KDV ${kkegKdv} TL)`
+        );
       }
     } else {
-      rows.push({
-        id: `row_${Date.now()}_${mNo}`,
-        maddeNo: mNo++,
-        kod: giderKodu,
-        ad: getAccountName(giderKodu),
-        borc: matrah,
-        alacak: 0,
-        aciklama: fatura.malHizmetAdi || 'Mal ve Hizmet Alımı'
-      });
+      pushSideRow(
+        giderKodu,
+        getAccountName(giderKodu),
+        matrah,
+        0,
+        fatura.malHizmetAdi || (isIade ? 'Alış İade Matrahı' : 'Mal ve Hizmet Alımı')
+      );
 
-      if (kdvTutari > 0) {
-        rows.push({
-          id: `row_${Date.now()}_${mNo}`,
-          maddeNo: mNo++,
-          kod: kdvKodu,
-          ad: `${getAccountName(kdvKodu)} (%${kdvOrani})`,
-          borc: kdvTutari,
-          alacak: 0,
-          aciklama: `İndirilecek KDV %${kdvOrani}`
-        });
+      if (hasMultiKdv) {
+        for (const b of multiKdvBuckets) {
+          pushSideRow(
+            b.kod,
+            `${getAccountName(b.kod)} (%${b.oran})`,
+            b.tutar,
+            0,
+            `${isIade ? 'Alış İade Hesaplanan KDV' : 'İndirilecek KDV'} %${b.oran}`
+          );
+        }
+      } else if (kdvTutari > 0) {
+        pushSideRow(
+          kdvKodu,
+          `${getAccountName(kdvKodu)} (%${kdvOrani})`,
+          kdvTutari,
+          0,
+          `${isIade ? 'Alış İade Hesaplanan KDV' : 'İndirilecek KDV'} %${kdvOrani}`
+        );
       }
     }
 
@@ -270,76 +328,69 @@ export function MuhasebeFisInceleme() {
       const { gidereEklenen, kkegVergi } = splitEkVergiler(fatura, oivTutari);
       if (gidereEklenen > 0) {
         const gidereEkPay = isVehicleExpense ? Math.round(gidereEklenen * 0.7 * 100) / 100 : gidereEklenen;
-        rows.push({
-          id: `row_${Date.now()}_${mNo}`,
-          maddeNo: mNo++,
-          kod: giderKodu,
-          ad: getAccountName(giderKodu),
-          borc: gidereEkPay,
-          alacak: 0,
-          aciklama: `ÖTV / BTV / Konaklama Vergisi (Gidere Eklenen${isVehicleExpense ? ' %70 Pay' : ''})`
-        });
+        pushSideRow(
+          giderKodu,
+          getAccountName(giderKodu),
+          gidereEkPay,
+          0,
+          `ÖTV / BTV / Konaklama Vergisi (Gidere Eklenen${isVehicleExpense ? ' %70 Pay' : ''})`
+        );
         const gidereEkKkeg = Math.round((gidereEklenen - gidereEkPay) * 100) / 100;
         if (gidereEkKkeg > 0) {
-          rows.push({
-            id: `row_${Date.now()}_${mNo}`,
-            maddeNo: mNo++,
-            kod: kkegKodu,
-            ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
-            borc: gidereEkKkeg,
-            alacak: 0,
-            aciklama: `Binek Araç Kısıtı (%30 KKEG: ÖTV/Ek Vergi ${gidereEkKkeg} TL)`
-          });
+          pushSideRow(
+            kkegKodu,
+            getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
+            gidereEkKkeg,
+            0,
+            `Binek Araç Kısıtı (%30 KKEG: ÖTV/Ek Vergi ${gidereEkKkeg} TL)`
+          );
         }
       }
       if (kkegVergi > 0) {
         const oivKodu = kdvSettings?.oivKodu || '689.01';
-        rows.push({
-          id: `row_${Date.now()}_${mNo}`,
-          maddeNo: mNo++,
-          kod: oivKodu,
-          ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
-          borc: kkegVergi,
-          alacak: 0,
-          aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
-        });
+        pushSideRow(
+          oivKodu,
+          getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
+          kkegVergi,
+          0,
+          'ÖİV / Özel Vergi Tutarı (KKEG)'
+        );
       }
     }
 
     if (tevkifatTutari > 0) {
-      rows.push({
-        id: `row_${Date.now()}_${mNo}`,
-        maddeNo: mNo++,
-        kod: '360.01.001',
-        ad: 'Tevkifat KDV Kesintisi',
-        borc: 0,
-        alacak: tevkifatTutari,
-        aciklama: `KDV Tevkifatı (${fatura.tevkifatOrani})`
-      });
+      pushSideRow(
+        '360.01.001',
+        'Tevkifat KDV Kesintisi',
+        0,
+        tevkifatTutari,
+        `KDV Tevkifatı (${fatura.tevkifatOrani})`
+      );
     }
 
     if (stopajTutari > 0) {
-      rows.push({
-        id: `row_${Date.now()}_${mNo}`,
-        maddeNo: mNo++,
-        kod: '360.02.001',
-        ad: 'Ödenecek Stopaj Vergisi',
-        borc: 0,
-        alacak: stopajTutari,
-        aciklama: `Stopaj Kesintisi (%${fatura.stopajOrani})`
-      });
+      pushSideRow(
+        '360.02.001',
+        'Ödenecek Stopaj Vergisi',
+        0,
+        stopajTutari,
+        `Stopaj Kesintisi (%${fatura.stopajOrani})`
+      );
     }
 
-    const netKarsiAlacak = Math.round((toplamTutar - stopajTutari - tevkifatTutari) * 100) / 100;
-    rows.push({
-      id: `row_${Date.now()}_${mNo}`,
-      maddeNo: mNo++,
-      kod: karsiKodu,
-      ad: getAccountName(karsiKodu),
-      borc: 0,
-      alacak: netKarsiAlacak,
-      aciklama: `${fatura.tedarikciAdi} - Belge No: ${fatura.faturaNo}`
-    });
+    // Tevkifatlı UBL faturalarda toplamTutar (PayableAmount) zaten tevkifat düşülmüş olduğu için
+    // karşı hesap tutarını brüt (matrah + kdv + oiv) - tevkifat - stopaj formülüyle dengele (çift tevkifat düşümünü önler)
+    const netKarsiAlacak = Math.max(
+      0,
+      Math.round((matrah + kdvTutari + oivTutari - stopajTutari - tevkifatTutari) * 100) / 100
+    );
+    pushSideRow(
+      karsiKodu,
+      getAccountName(karsiKodu),
+      0,
+      netKarsiAlacak,
+      `${fatura.tedarikciAdi} - Belge No: ${fatura.faturaNo}${isIade ? ' (İADE)' : ''}`
+    );
 
     return rows;
   };
@@ -604,131 +655,12 @@ export function MuhasebeFisInceleme() {
   // %70 GİDER / %30 KKEG AYIRMA BUTONU
   const handleKkegAyir = () => {
     if (!currentFatura) return;
-    const toplamTutar = parseFloat(String(currentFatura.toplamTutar || 0)) || 0;
-    const kdvOrani = parseFloat(String(currentFatura.kdvOrani || 20)) || 0;
-    const oivTutari = parseFloat(String(currentFatura.oivTutari || 0)) || 0;
-    const matrah = parseFloat(String(currentFatura.matrah || 0)) || Math.round(((toplamTutar - oivTutari) / (1 + kdvOrani / 100)) * 100) / 100;
-    const kdvTutari = parseFloat(String(currentFatura.kdvTutari || 0)) || Math.round((toplamTutar - oivTutari - matrah) * 100) / 100;
-    const stopajTutari = parseFloat(String(currentFatura.stopajTutari || 0)) || 0;
-    const tevkifatTutari = parseFloat(String(currentFatura.tevkifatTutari || 0)) || 0;
-
-    const giderMatrah = Math.round(matrah * 0.7 * 100) / 100;
-    const giderKdv = Math.round(kdvTutari * 0.7 * 100) / 100;
-    const kkegMatrah = Math.round((matrah - giderMatrah) * 100) / 100;
-    const kkegKdv = Math.round((kdvTutari - giderKdv) * 100) / 100;
-    const toplamKkeg = Math.round((kkegMatrah + kkegKdv) * 100) / 100;
-
-    const giderKodu = editMuhasebeKodu || currentFatura.muhasebeKodu || '770.02.001';
-    const kdvKodu = editKdvHesapKodu || currentFatura.kdvHesapKodu || getKdvAccountCode(kdvOrani);
-    const karsiKodu = editKarsiHesapKodu || currentFatura.karsiHesapKodu || (currentFatura.cariId ? '320.01' : '100.01');
-    const kkegKodu = kdvSettings?.aracGiderKkegKodu || '689.01.001';
-
-    let mNo = 1;
-    const splitRows: MahsupSatir[] = [
-      {
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: giderKodu,
-        ad: getAccountName(giderKodu),
-        borc: giderMatrah,
-        alacak: 0,
-        aciklama: `${currentFatura.malHizmetAdi || 'Mal/Hizmet'} (%70 Gider Payı)`
-      },
-      {
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: kdvKodu,
-        ad: `${getAccountName(kdvKodu)} (%${kdvOrani})`,
-        borc: giderKdv,
-        alacak: 0,
-        aciklama: `İndirilecek KDV %${kdvOrani} (%70 Pay)`
-      },
-      {
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: kkegKodu,
-        ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
-        borc: toplamKkeg,
-        alacak: 0,
-        aciklama: `Binek Araç Kısıtı (%30 KKEG: Matrah ${kkegMatrah} TL + KDV ${kkegKdv} TL)`
-      }
-    ];
-
-    if (oivTutari > 0) {
-      const { gidereEklenen, kkegVergi } = splitEkVergiler(currentFatura, oivTutari);
-      if (gidereEklenen > 0) {
-        const gidereEkPay = Math.round(gidereEklenen * 0.7 * 100) / 100;
-        const gidereEkKkeg = Math.round((gidereEklenen - gidereEkPay) * 100) / 100;
-        splitRows.push({
-          id: 'row_' + Date.now() + '_' + mNo,
-          maddeNo: mNo++,
-          kod: giderKodu,
-          ad: getAccountName(giderKodu),
-          borc: gidereEkPay,
-          alacak: 0,
-          aciklama: `ÖTV / BTV / Konaklama Vergisi (Gidere Eklenen %70 Pay)`
-        });
-        if (gidereEkKkeg > 0) {
-          splitRows.push({
-            id: 'row_' + Date.now() + '_' + mNo,
-            maddeNo: mNo++,
-            kod: kkegKodu,
-            ad: getAccountName(kkegKodu) || 'Kanunen Kabul Edilmeyen Giderler (KKEG)',
-            borc: gidereEkKkeg,
-            alacak: 0,
-            aciklama: `Binek Araç Kısıtı (%30 KKEG: ÖTV/Ek Vergi ${gidereEkKkeg} TL)`
-          });
-        }
-      }
-      if (kkegVergi > 0) {
-        const oivKodu = kdvSettings?.oivKodu || '689.01';
-        splitRows.push({
-          id: 'row_' + Date.now() + '_' + mNo,
-          maddeNo: mNo++,
-          kod: oivKodu,
-          ad: getAccountName(oivKodu) || 'Özel İletişim / Özel Vergi (KKEG)',
-          borc: kkegVergi,
-          alacak: 0,
-          aciklama: `ÖİV / Özel Vergi Tutarı (KKEG)`
-        });
-      }
-    }
-
-    if (tevkifatTutari > 0) {
-      splitRows.push({
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: '360.01.001',
-        ad: 'Tevkifat KDV Kesintisi',
-        borc: 0,
-        alacak: tevkifatTutari,
-        aciklama: `KDV Tevkifatı (${currentFatura.tevkifatOrani})`
-      });
-    }
-
-    if (stopajTutari > 0) {
-      splitRows.push({
-        id: 'row_' + Date.now() + '_' + mNo,
-        maddeNo: mNo++,
-        kod: '360.02.001',
-        ad: 'Ödenecek Stopaj Vergisi',
-        borc: 0,
-        alacak: stopajTutari,
-        aciklama: `Stopaj Kesintisi (%${currentFatura.stopajOrani})`
-      });
-    }
-
-    const netKarsiAlacak = Math.round((toplamTutar - stopajTutari - tevkifatTutari) * 100) / 100;
-    splitRows.push({
-      id: 'row_' + Date.now() + '_' + mNo,
-      maddeNo: mNo++,
-      kod: karsiKodu,
-      ad: getAccountName(karsiKodu),
-      borc: 0,
-      alacak: netKarsiAlacak,
-      aciklama: `${currentFatura.tedarikciAdi} - Belge No: ${currentFatura.faturaNo}`
-    });
-
+    const splitRows = generateDefaultMahsupRows(
+      { ...currentFatura, hasKkeg: true },
+      editMuhasebeKodu || currentFatura.muhasebeKodu,
+      editKarsiHesapKodu || currentFatura.karsiHesapKodu,
+      editKdvHesapKodu || currentFatura.kdvHesapKodu
+    );
     setMahsupSatirlari(splitRows);
     if (!editAciklama.includes('%70 Gider') && !editAciklama.includes('KKEG')) {
       setEditAciklama(prev => prev ? `${prev} [Binek Araç %70 Gider / %30 KKEG]` : '[Binek Araç %70 Gider / %30 KKEG]');

@@ -17,9 +17,10 @@ export class UblBuilder {
    * customer: { ad, soyad, firma_adi, vkn, vergi_dairesi, adres, il, ilce, ulke }
    * items: [{ urun_adi, miktar, birim, birim_fiyat, kdv_orani }]
    */
-  static buildInvoiceXml(fatura, supplier, customer, items) {
-    const ettn = uuidv4();
-    const issueDate = fatura.fatura_tarihi.split('T')[0];
+  static buildInvoiceXml(fatura, supplier, customer, items, customEttn = null) {
+    const ettn = customEttn || fatura.ettn || uuidv4();
+    const rawDate = fatura.fatura_tarihi ? String(fatura.fatura_tarihi) : new Date().toISOString();
+    const issueDate = rawDate.split('T')[0];
     const issueTime = new Date().toISOString().split('T')[1].substring(0, 8); // HH:mm:ss
     const currency = fatura.para_birimi || 'TRY';
 
@@ -36,17 +37,17 @@ export class UblBuilder {
 
     const doc = create({ version: '1.0', encoding: 'UTF-8' })
       .ele('Invoice', ns)
-        .ele('cbc:UBLVersionID').txt('2.1').up()
-        .ele('cbc:CustomizationID').txt('TR1.2').up()
-        .ele('cbc:ProfileID').txt(fatura.fatura_senaryo || 'TICARIFATURA').up()
-        .ele('cbc:ID').txt(fatura.fatura_no || '').up()
-        .ele('cbc:CopyIndicator').txt('false').up()
-        .ele('cbc:UUID').txt(ettn).up()
-        .ele('cbc:IssueDate').txt(issueDate).up()
-        .ele('cbc:IssueTime').txt(issueTime).up()
-        .ele('cbc:InvoiceTypeCode').txt('SATIS').up()
-        .ele('cbc:DocumentCurrencyCode').txt(currency).up()
-        .ele('cbc:LineCountNumeric').txt(items.length.toString()).up();
+      .ele('cbc:UBLVersionID').txt('2.1').up()
+      .ele('cbc:CustomizationID').txt('TR1.2').up()
+      .ele('cbc:ProfileID').txt(fatura.fatura_senaryo || 'TICARIFATURA').up()
+      .ele('cbc:ID').txt(fatura.fatura_no || '').up()
+      .ele('cbc:CopyIndicator').txt('false').up()
+      .ele('cbc:UUID').txt(ettn).up()
+      .ele('cbc:IssueDate').txt(issueDate).up()
+      .ele('cbc:IssueTime').txt(issueTime).up()
+      .ele('cbc:InvoiceTypeCode').txt('SATIS').up()
+      .ele('cbc:DocumentCurrencyCode').txt(currency).up()
+      .ele('cbc:LineCountNumeric').txt(items.length.toString()).up();
 
     // Supplier
     const supplierParty = doc.ele('cac:AccountingSupplierParty').ele('cac:Party');
@@ -58,19 +59,40 @@ export class UblBuilder {
     this.addParty(customerParty, customer);
     customerParty.up().up();
 
-    // TaxTotal
+    // TaxTotal (Çoklu KDV oranlarını grupla ve zorunlu <cbc:Percent> alanını ekle)
+    const rateGroups = new Map();
+    for (const item of items) {
+      const rate = Number(item.kdv_orani ?? fatura.kdv_orani ?? 20);
+      const lineNet = Number(item.miktar || 0) * Number(item.birim_fiyat || 0);
+      const lineVat = lineNet * (rate / 100);
+      const prev = rateGroups.get(rate) || { taxable: 0, tax: 0 };
+      prev.taxable += lineNet;
+      prev.tax += lineVat;
+      rateGroups.set(rate, prev);
+    }
+    if (rateGroups.size === 0) {
+      rateGroups.set(Number(fatura.kdv_orani ?? 20), {
+        taxable: Number(fatura.toplam_tutar || 0),
+        tax: Number(fatura.toplam_kdv_tutar || 0)
+      });
+    }
+
     const taxTotal = doc.ele('cac:TaxTotal')
-      .ele('cbc:TaxAmount', { currencyID: currency }).txt(fatura.toplam_kdv_tutar.toFixed(2)).up()
-      .ele('cac:TaxSubtotal')
-        .ele('cbc:TaxableAmount', { currencyID: currency }).txt(fatura.toplam_tutar.toFixed(2)).up()
-        .ele('cbc:TaxAmount', { currencyID: currency }).txt(fatura.toplam_kdv_tutar.toFixed(2)).up()
+      .ele('cbc:TaxAmount', { currencyID: currency }).txt(Number(fatura.toplam_kdv_tutar || 0).toFixed(2)).up();
+
+    for (const [rate, grp] of rateGroups.entries()) {
+      taxTotal.ele('cac:TaxSubtotal')
+        .ele('cbc:TaxableAmount', { currencyID: currency }).txt(grp.taxable.toFixed(2)).up()
+        .ele('cbc:TaxAmount', { currencyID: currency }).txt(grp.tax.toFixed(2)).up()
+        .ele('cbc:Percent').txt(String(rate)).up()
         .ele('cac:TaxCategory')
-          .ele('cac:TaxScheme')
-            .ele('cbc:Name').txt('KDV').up()
-            .ele('cbc:TaxTypeCode').txt('0015').up()
-          .up()
+        .ele('cac:TaxScheme')
+        .ele('cbc:Name').txt('KDV').up()
+        .ele('cbc:TaxTypeCode').txt('0015').up()
         .up()
-      .up();
+        .up()
+        .up();
+    }
     taxTotal.up();
 
     // LegalMonetaryTotal
@@ -80,7 +102,7 @@ export class UblBuilder {
       .ele('cbc:TaxInclusiveAmount', { currencyID: currency }).txt(fatura.genel_toplam.toFixed(2)).up()
       .ele('cbc:AllowanceTotalAmount', { currencyID: currency }).txt('0.00').up()
       .ele('cbc:PayableAmount', { currencyID: currency }).txt(fatura.genel_toplam.toFixed(2)).up()
-    .up();
+      .up();
 
     // InvoiceLines
     items.forEach((item, index) => {
@@ -92,24 +114,24 @@ export class UblBuilder {
         .ele('cbc:InvoicedQuantity', { unitCode: 'NIU' }).txt(item.miktar.toString()).up()
         .ele('cbc:LineExtensionAmount', { currencyID: currency }).txt(lineTotal).up()
         .ele('cac:TaxTotal')
-          .ele('cbc:TaxAmount', { currencyID: currency }).txt(lineTax).up()
-          .ele('cac:TaxSubtotal')
-            .ele('cbc:TaxableAmount', { currencyID: currency }).txt(lineTotal).up()
-            .ele('cbc:TaxAmount', { currencyID: currency }).txt(lineTax).up()
-            .ele('cbc:Percent').txt(item.kdv_orani.toString()).up()
-            .ele('cac:TaxCategory')
-              .ele('cac:TaxScheme')
-                .ele('cbc:Name').txt('KDV').up()
-                .ele('cbc:TaxTypeCode').txt('0015').up()
-              .up()
-            .up()
-          .up()
+        .ele('cbc:TaxAmount', { currencyID: currency }).txt(lineTax).up()
+        .ele('cac:TaxSubtotal')
+        .ele('cbc:TaxableAmount', { currencyID: currency }).txt(lineTotal).up()
+        .ele('cbc:TaxAmount', { currencyID: currency }).txt(lineTax).up()
+        .ele('cbc:Percent').txt(item.kdv_orani.toString()).up()
+        .ele('cac:TaxCategory')
+        .ele('cac:TaxScheme')
+        .ele('cbc:Name').txt('KDV').up()
+        .ele('cbc:TaxTypeCode').txt('0015').up()
+        .up()
+        .up()
+        .up()
         .up()
         .ele('cac:Item')
-          .ele('cbc:Name').txt(item.urun_adi).up()
+        .ele('cbc:Name').txt(item.urun_adi).up()
         .up()
         .ele('cac:Price')
-          .ele('cbc:PriceAmount', { currencyID: currency }).txt(item.birim_fiyat.toFixed(2)).up()
+        .ele('cbc:PriceAmount', { currencyID: currency }).txt(item.birim_fiyat.toFixed(2)).up()
         .up();
       line.up();
     });
@@ -119,10 +141,10 @@ export class UblBuilder {
 
   static addParty(partyNode, data) {
     const vkn = data.vkn || '11111111111';
-    
+
     partyNode.ele('cac:PartyIdentification')
       .ele('cbc:ID', { schemeID: vkn.length === 11 ? 'TCKN' : 'VKN' }).txt(vkn).up()
-    .up();
+      .up();
 
     const nameNode = partyNode.ele('cac:PartyName');
     if (data.firma_adi) {
@@ -137,21 +159,21 @@ export class UblBuilder {
       .ele('cbc:CitySubdivisionName').txt(data.ilce || '').up()
       .ele('cbc:CityName').txt(data.il || '').up()
       .ele('cac:Country')
-        .ele('cbc:Name').txt(data.ulke || 'Türkiye').up()
+      .ele('cbc:Name').txt(data.ulke || 'Türkiye').up()
       .up()
-    .up();
+      .up();
 
     partyNode.ele('cac:PartyTaxScheme')
       .ele('cac:TaxScheme')
-        .ele('cbc:Name').txt(data.vergi_dairesi || '').up()
+      .ele('cbc:Name').txt(data.vergi_dairesi || '').up()
       .up()
-    .up();
+      .up();
 
     if (!data.firma_adi) {
       partyNode.ele('cac:Person')
         .ele('cbc:FirstName').txt(data.ad || '').up()
         .ele('cbc:FamilyName').txt(data.soyad || '').up()
-      .up();
+        .up();
     }
   }
 }

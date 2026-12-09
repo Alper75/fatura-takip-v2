@@ -1,5 +1,6 @@
 import express from 'express';
 import axios from 'axios';
+import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { XMLParser } from 'fast-xml-parser';
 import { client } from '../db.js';
@@ -7,6 +8,39 @@ import { authMiddleware } from '../auth.js';
 import { xmlParser, n } from '../utils/shared.js';
 
 const router = express.Router();
+const tcmbRateCache = new Map();
+const TCMB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+const ARTIS_TURLERI = ['tahsilat', 'satis_faturasi', 'alis_iade', 'cek_senet_alinan', 'diger_gelir'];
+const AZALIS_TURLERI = [
+  'odeme', 'alis_faturasi', 'satis_iade', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici',
+  'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi',
+  'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'
+];
+
+function computeBankDelta({ islemTuru, tutar, dovizTuru, dovizTutar, aciklama }) {
+  const isForeign = dovizTuru && String(dovizTuru).toUpperCase() !== 'TRY' && Number(dovizTutar) > 0;
+  const amount = Math.abs(Number(isForeign ? dovizTutar : tutar) || 0);
+  if (amount <= 0) return 0;
+  if (ARTIS_TURLERI.includes(islemTuru)) return amount;
+  if (AZALIS_TURLERI.includes(islemTuru)) return -amount;
+  if (islemTuru === 'transfer') {
+    return String(aciklama || '').toUpperCase().includes('GELEN') ? amount : -amount;
+  }
+  return 0;
+}
+
+function buildMovementHash(companyId, item, seq = 0) {
+  if (item.islemHash) return String(item.islemHash);
+  const normDesc = String(item.aciklama || '')
+    .replace(/\[.*?TRANSFER\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const amt = Number(item.dovizTutar && item.dovizTuru && item.dovizTuru !== 'TRY' ? item.dovizTutar : item.tutar) || 0;
+  const raw = `${companyId}|${item.bankaId || ''}|${item.tarih || ''}|${item.islemTuru || ''}|${amt.toFixed(2)}|${normDesc}|${seq}`;
+  return crypto.createHash('sha1').update(raw).digest('hex');
+}
 
 router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) => {
   const { matches } = req.body; // Array of { hareketId, faturaId, faturaTipi: 'satis'|'alis', odemeTarihi, tutar }
@@ -164,9 +198,27 @@ router.post('/api/cariler/bulk-import', authMiddleware, async (req, res) => {
 router.put('/api/cariler/:id', authMiddleware, async (req, res) => {
   const f = req.body;
   try {
+    const oldRs = await client.execute({
+      sql: 'SELECT * FROM cariler WHERE id = ? AND company_id = ? LIMIT 1',
+      args: [req.params.id, req.user.companyId]
+    });
+    const old = oldRs.rows[0];
+    if (!old) return res.status(404).json({ success: false, message: 'Cari bulunamadı' });
+
+    const merged = {
+      tip: f.tip !== undefined ? f.tip : old.tip,
+      unvan: f.unvan !== undefined ? f.unvan : old.unvan,
+      vknTckn: f.vknTckn !== undefined ? f.vknTckn : old.vkn_tckn,
+      vergiDairesi: f.vergiDairesi !== undefined ? f.vergiDairesi : old.vergi_dairesi,
+      adres: f.adres !== undefined ? f.adres : old.adres,
+      telefon: f.telefon !== undefined ? f.telefon : old.telefon,
+      eposta: f.eposta !== undefined ? f.eposta : old.eposta,
+      muhasebeKodu: f.muhasebeKodu !== undefined ? f.muhasebeKodu : old.muhasebe_kodu,
+    };
+
     await client.execute({
       sql: 'UPDATE cariler SET tip=?,unvan=?,vkn_tckn=?,vergi_dairesi=?,adres=?,telefon=?,eposta=?,muhasebe_kodu=? WHERE id=? AND company_id = ?',
-      args: [n(f.tip), n(f.unvan), n(f.vknTckn), n(f.vergiDairesi), n(f.adres), n(f.telefon), n(f.eposta), n(f.muhasebeKodu), req.params.id, req.user.companyId]
+      args: [n(merged.tip), n(merged.unvan), n(merged.vknTckn), n(merged.vergiDairesi), n(merged.adres), n(merged.telefon), n(merged.eposta), n(merged.muhasebeKodu), req.params.id, req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -174,55 +226,85 @@ router.put('/api/cariler/:id', authMiddleware, async (req, res) => {
 
 router.delete('/api/cariler/:id', authMiddleware, async (req, res) => {
   try {
-    await client.execute({
-      sql: 'DELETE FROM cariler WHERE id=? AND company_id = ?',
-      args: [req.params.id, req.user.companyId]
-    });
+    await client.batch([
+      {
+        sql: "UPDATE cari_hareketler SET cari_id = 'genel-cari' WHERE cari_id = ? AND company_id = ? AND banka_id IS NOT NULL",
+        args: [req.params.id, req.user.companyId]
+      },
+      {
+        sql: 'DELETE FROM cari_hareketler WHERE cari_id = ? AND company_id = ? AND banka_id IS NULL',
+        args: [req.params.id, req.user.companyId]
+      },
+      {
+        sql: 'UPDATE satis_faturalari SET cari_id = NULL WHERE cari_id = ? AND company_id = ?',
+        args: [req.params.id, req.user.companyId]
+      },
+      {
+        sql: 'UPDATE alis_faturalari SET cari_id = NULL WHERE cari_id = ? AND company_id = ?',
+        args: [req.params.id, req.user.companyId]
+      },
+      {
+        sql: 'DELETE FROM cariler WHERE id = ? AND company_id = ?',
+        args: [req.params.id, req.user.companyId]
+      }
+    ], 'write');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
+
 router.get('/api/kur', async (req, res) => {
   try {
-    const { date } = req.query; // optional date in YYYY-MM-DD
+    const rawDate = req.query.date ? String(req.query.date).split('T')[0] : '';
+    const cacheKey = rawDate || `today_${new Date().toISOString().split('T')[0]}`;
+    const cached = tcmbRateCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < TCMB_CACHE_TTL_MS) {
+      return res.json(cached.payload);
+    }
+
     let response;
     let success = false;
-    let attemptDate = date ? new Date(date) : new Date();
-    
+    let attemptDate;
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const [y, m, d] = rawDate.split('-').map(Number);
+      attemptDate = new Date(y, m - 1, d, 12, 0, 0);
+    } else {
+      attemptDate = new Date();
+    }
+
     // Muhasebe kuralları gereği işlemin bir önceki gününün kuru baz alınır
     attemptDate.setDate(attemptDate.getDate() - 1);
-    
+
     const today = new Date();
-    
+    today.setHours(0, 0, 0, 0);
+
     for (let i = 0; i < 7; i++) {
-        let url = 'https://www.tcmb.gov.tr/kurlar/today.xml';
-        
-        if (attemptDate.setHours(0,0,0,0) < today.setHours(0,0,0,0)) {
-            const year = attemptDate.getFullYear();
-            const month = String(attemptDate.getMonth() + 1).padStart(2, '0');
-            const day = String(attemptDate.getDate()).padStart(2, '0');
-            url = `https://www.tcmb.gov.tr/kurlar/${year}${month}/${day}${month}${year}.xml`;
-        }
-        
-        try {
-            response = await axios.get(url, { responseType: 'text', timeout: 5000 });
-            success = true;
-            break;
-        } catch (e) {
-            // Hafta sonu veya resmi tatil ise bir önceki güne git
-            attemptDate.setDate(attemptDate.getDate() - 1);
-        }
+      let url = 'https://www.tcmb.gov.tr/kurlar/today.xml';
+      const checkDay = new Date(attemptDate.getFullYear(), attemptDate.getMonth(), attemptDate.getDate());
+
+      if (checkDay.getTime() < today.getTime()) {
+        const year = attemptDate.getFullYear();
+        const month = String(attemptDate.getMonth() + 1).padStart(2, '0');
+        const day = String(attemptDate.getDate()).padStart(2, '0');
+        url = `https://www.tcmb.gov.tr/kurlar/${year}${month}/${day}${month}${year}.xml`;
+      }
+
+      try {
+        response = await axios.get(url, { responseType: 'text', timeout: 5000 });
+        success = true;
+        break;
+      } catch {
+        attemptDate.setDate(attemptDate.getDate() - 1);
+      }
     }
 
     if (!success) {
-      response = await axios.get('https://www.tcmb.gov.tr/kurlar/today.xml', { responseType: 'text' });
+      response = await axios.get('https://www.tcmb.gov.tr/kurlar/today.xml', { responseType: 'text', timeout: 5000 });
     }
 
-    const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
     const result = xmlParser.parse(response.data);
-    
     const currencies = result.Tarih_Date?.Currency || [];
     const rates = {};
-    
+
     if (Array.isArray(currencies)) {
       currencies.forEach(c => {
         rates[c['@_CurrencyCode']] = {
@@ -234,7 +316,9 @@ router.get('/api/kur', async (req, res) => {
       });
     }
 
-    res.json({ success: true, date: result.Tarih_Date?.['@_Date'], rates });
+    const payload = { success: true, date: result.Tarih_Date?.['@_Date'], rates };
+    tcmbRateCache.set(cacheKey, { ts: Date.now(), payload });
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -271,32 +355,170 @@ router.get('/api/cari-hareketler', authMiddleware, async (req, res) => {
 router.post('/api/cari-hareketler', authMiddleware, async (req, res) => {
   const f = req.body;
   try {
+    const safeCariId = f.cariId || 'sistem';
+    const safeBankaId = f.bankaId && f.bankaId !== 'nakit' ? f.bankaId : null;
     await client.execute({
-      sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,banka_id,dekont_dosya,olusturma_tarihi,kategori_id,company_id,muhasebe_kodu,doviz_turu,doviz_tutar,doviz_kuru) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      args: [n(f.id), n(f.cariId), n(f.tarih), n(f.islemTuru), n(f.tutar), n(f.aciklama), n(f.bagliFaturaId), n(f.bankaId), n(f.dekontDosya), n(f.olusturmaTarihi), n(f.kategoriId), req.user.companyId, n(f.muhasebeKodu), n(f.dovizTuru), n(f.dovizTutar), n(f.dovizKuru)]
+      sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,banka_id,dekont_dosya,olusturma_tarihi,kategori_id,company_id,muhasebe_kodu,doviz_turu,doviz_tutar,doviz_kuru,islem_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      args: [n(f.id), safeCariId, n(f.tarih), n(f.islemTuru), n(f.tutar), n(f.aciklama), n(f.bagliFaturaId), safeBankaId, n(f.dekontDosya), n(f.olusturmaTarihi), n(f.kategoriId), req.user.companyId, n(f.muhasebeKodu), n(f.dovizTuru), n(f.dovizTutar), n(f.dovizKuru), n(f.islemHash)]
     });
-    
-    // BANKA BAKİYESİ GÜNCELLE
-    if (f.bankaId && f.tutar) {
-        const ArtisTurleri = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-        const AzalisTurleri = ['odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi','cek_senet_verilen'];
-        let degisim = 0;
-        let amount = f.dovizTutar ? f.dovizTutar : f.tutar;
-        if (ArtisTurleri.includes(f.islemTuru)) degisim = amount;
-        else if (AzalisTurleri.includes(f.islemTuru)) degisim = -amount;
-        else if (f.islemTuru === 'transfer') {
-          if ((f.aciklama||'').toUpperCase().includes('GELEN')) degisim = amount;
-          else degisim = -amount;
-        }
-        if (degisim !== 0) {
-          await client.execute({
-            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = guncel_bakiye + ? WHERE id = ? AND company_id = ?',
-            args: [degisim, f.bankaId, req.user.companyId]
-          });
-        }
+
+    if (safeBankaId && (f.tutar || f.dovizTutar)) {
+      const degisim = computeBankDelta({
+        islemTuru: f.islemTuru,
+        tutar: f.tutar,
+        dovizTuru: f.dovizTuru,
+        dovizTutar: f.dovizTutar,
+        aciklama: f.aciklama
+      });
+      if (degisim !== 0) {
+        await client.execute({
+          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+          args: [degisim, safeBankaId, req.user.companyId]
+        });
+      }
     }
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+router.post('/api/cari-hareketler/bulk', authMiddleware, async (req, res) => {
+  const { items, deduplicate = true } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.json({ success: true, insertedCount: 0, skippedCount: 0, inserted: [] });
+  }
+
+  try {
+    const companyId = req.user.companyId;
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    // Aynı dosya içindeki özdeş satırlar (ör. aynı gün 2 ayrı EFT komisyonu) için sıra numarası üret,
+    // ancak aynı dosya ikinci kez yüklendiğinde aynı hash'i üreterek mükerrerliği %100 engelle!
+    const occurrenceMap = new Map();
+    const prepared = items.map((f, idx) => {
+      const safeCariId = f.cariId || 'sistem';
+      const safeBankaId = f.bankaId && f.bankaId !== 'nakit' ? f.bankaId : null;
+      const baseSig = `${safeBankaId || ''}|${f.tarih || ''}|${f.islemTuru || ''}|${(Number(f.dovizTutar || f.tutar) || 0).toFixed(2)}|${String(f.aciklama || '').trim().toUpperCase()}`;
+      const seq = occurrenceMap.get(baseSig) || 0;
+      occurrenceMap.set(baseSig, seq + 1);
+      const islemHash = deduplicate ? buildMovementHash(companyId, { ...f, bankaId: safeBankaId }, seq) : (f.islemHash || null);
+      return {
+        id: f.id || (`ch_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`),
+        cariId: safeCariId,
+        tarih: f.tarih || todayStr,
+        islemTuru: f.islemTuru,
+        tutar: Number(f.tutar) || 0,
+        aciklama: f.aciklama || '',
+        bagliFaturaId: f.bagliFaturaId || null,
+        bankaId: safeBankaId,
+        dekontDosya: f.dekontDosya || null,
+        olusturmaTarihi: f.olusturmaTarihi || todayStr,
+        kategoriId: f.kategoriId || null,
+        muhasebeKodu: f.muhasebeKodu || null,
+        dovizTuru: f.dovizTuru || 'TRY',
+        dovizTutar: f.dovizTutar !== undefined && f.dovizTutar !== null ? Number(f.dovizTutar) : null,
+        dovizKuru: f.dovizKuru !== undefined && f.dovizKuru !== null ? Number(f.dovizKuru) : null,
+        islemHash
+      };
+    });
+
+    const existingHashes = new Set();
+    if (deduplicate) {
+      const hashes = prepared.map(p => p.islemHash).filter(Boolean);
+      const CHUNK = 150;
+      for (let i = 0; i < hashes.length; i += CHUNK) {
+        const slice = hashes.slice(i, i + CHUNK);
+        const placeholders = slice.map(() => '?').join(',');
+        const exRs = await client.execute({
+          sql: `SELECT islem_hash FROM cari_hareketler WHERE company_id = ? AND islem_hash IN (${placeholders})`,
+          args: [companyId, ...slice]
+        });
+        for (const r of exRs.rows || []) {
+          if (r.islem_hash) existingHashes.add(String(r.islem_hash));
+        }
+      }
+    }
+
+    const toInsert = [];
+    let skippedCount = 0;
+    const skippedTrfGroups = new Set();
+
+    for (const p of prepared) {
+      if (deduplicate && p.islemHash && existingHashes.has(p.islemHash)) {
+        skippedCount++;
+        if (p.bagliFaturaId && String(p.bagliFaturaId).startsWith('trf_')) {
+          skippedTrfGroups.add(String(p.bagliFaturaId));
+        }
+        continue;
+      }
+      toInsert.push(p);
+    }
+
+    // Kaynak bacağı mükerrer diye atlanan virmanın sentetik karşı bacağını da atla
+    const finalInsert = skippedTrfGroups.size > 0
+      ? toInsert.filter(p => !p.bagliFaturaId || !skippedTrfGroups.has(String(p.bagliFaturaId)))
+      : toInsert;
+
+    if (finalInsert.length === 0) {
+      return res.json({ success: true, insertedCount: 0, skippedCount, inserted: [] });
+    }
+
+    // Banka döviz türlerini kontrol et (TRY bankasında yanlışlıkla doviz_tutar düşülmesin)
+    const bankRs = await client.execute({
+      sql: 'SELECT id, doviz_turu FROM banka_hesaplari WHERE company_id = ?',
+      args: [companyId]
+    });
+    const bankCurrencyMap = new Map((bankRs.rows || []).map(b => [String(b.id), String(b.doviz_turu || 'TRY')]));
+
+    const bankDeltas = new Map();
+    const BATCH_SIZE = 100;
+    for (let i = 0; i < finalInsert.length; i += BATCH_SIZE) {
+      const chunk = finalInsert.slice(i, i + BATCH_SIZE);
+      const stmts = chunk.map(p => {
+        if (p.bankaId) {
+          const bankCurr = bankCurrencyMap.get(String(p.bankaId)) || p.dovizTuru || 'TRY';
+          const delta = computeBankDelta({
+            islemTuru: p.islemTuru,
+            tutar: p.tutar,
+            dovizTuru: bankCurr,
+            dovizTutar: bankCurr !== 'TRY' ? p.dovizTutar : null,
+            aciklama: p.aciklama
+          });
+          if (delta !== 0) {
+            bankDeltas.set(p.bankaId, (bankDeltas.get(p.bankaId) || 0) + delta);
+          }
+        }
+        return {
+          sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,banka_id,dekont_dosya,olusturma_tarihi,kategori_id,company_id,muhasebe_kodu,doviz_turu,doviz_tutar,doviz_kuru,islem_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          args: [p.id, p.cariId, p.tarih, p.islemTuru, p.tutar, p.aciklama, p.bagliFaturaId, p.bankaId, p.dekontDosya, p.olusturmaTarihi, p.kategoriId, companyId, p.muhasebeKodu, p.dovizTuru, p.dovizTutar, p.dovizKuru, p.islemHash]
+        };
+      });
+      await client.batch(stmts, 'write');
+    }
+
+    if (bankDeltas.size > 0) {
+      const deltaStmts = [];
+      for (const [bId, delta] of bankDeltas.entries()) {
+        const roundedDelta = Math.round(delta * 100) / 100;
+        if (roundedDelta !== 0) {
+          deltaStmts.push({
+            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+            args: [roundedDelta, bId, companyId]
+          });
+        }
+      }
+      if (deltaStmts.length > 0) await client.batch(deltaStmts, 'write');
+    }
+
+    res.json({
+      success: true,
+      insertedCount: finalInsert.length,
+      skippedCount,
+      inserted: finalInsert
+    });
+  } catch (e) {
+    console.error('[Bulk Cari Hareket Error]:', e);
+    res.status(500).json({ success: false, message: e.message });
+  }
 });
 
 router.put('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
@@ -372,38 +594,152 @@ router.put('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
-  try { 
+async function deleteMovementsInternal(companyId, rawIds) {
+  const ids = Array.from(new Set((rawIds || []).filter(Boolean).map(String)));
+  if (ids.length === 0) return { deletedIds: [] };
+
+  const rowsToDelete = new Map();
+  const trfGroupIds = new Set();
+  const CHUNK = 150;
+
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const slice = ids.slice(i, i + CHUNK);
+    const ph = slice.map(() => '?').join(',');
     const rs = await client.execute({
-      sql: 'SELECT * FROM cari_hareketler WHERE id = ? AND company_id = ?',
-      args: [req.params.id, req.user.companyId]
+      sql: `SELECT * FROM cari_hareketler WHERE company_id = ? AND id IN (${ph})`,
+      args: [companyId, ...slice]
     });
-    const h = rs.rows[0];
-    if (h && h.banka_id && h.tutar) {
-        const ArtisTurleri = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-        const AzalisTurleri = ['odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'];
-        let degisim = 0;
-        let amount = h.doviz_tutar ? h.doviz_tutar : h.tutar;
-        if (ArtisTurleri.includes(h.islem_turu)) degisim = -amount; // Gelir siliniyorsa bakiye azalır
-        else if (AzalisTurleri.includes(h.islem_turu)) degisim = amount; // Gider siliniyorsa bakiye artar
-        else if (h.islem_turu === 'transfer') {
-          if ((h.aciklama||'').toUpperCase().includes('GELEN')) degisim = -amount;
-          else degisim = amount;
-        }
-        if (degisim !== 0) {
-          await client.execute({
-            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = guncel_bakiye + ? WHERE id = ? AND company_id = ?',
-            args: [degisim, h.banka_id, req.user.companyId]
-          });
-        }
+    for (const r of rs.rows || []) {
+      rowsToDelete.set(String(r.id), r);
+      if (r.bagli_fatura_id && String(r.bagli_fatura_id).startsWith('trf_')) {
+        trfGroupIds.add(String(r.bagli_fatura_id));
+      }
     }
-    await client.execute({
-      sql: 'DELETE FROM cari_hareketler WHERE id=? AND company_id = ?',
-      args: [req.params.id, req.user.companyId]
-    });
-    res.json({ success: true }); 
   }
-  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+
+  // Virman karşı bacaklarını da bul ve silme listesine ekle (yetim virman bacağı kalmasın)
+  if (trfGroupIds.size > 0) {
+    const trfArr = Array.from(trfGroupIds);
+    for (let i = 0; i < trfArr.length; i += CHUNK) {
+      const slice = trfArr.slice(i, i + CHUNK);
+      const ph = slice.map(() => '?').join(',');
+      const pRs = await client.execute({
+        sql: `SELECT * FROM cari_hareketler WHERE company_id = ? AND bagli_fatura_id IN (${ph})`,
+        args: [companyId, ...slice]
+      });
+      for (const r of pRs.rows || []) {
+        rowsToDelete.set(String(r.id), r);
+      }
+    }
+  }
+
+  const allIds = Array.from(rowsToDelete.keys());
+  if (allIds.length === 0) return { deletedIds: [] };
+
+  const bankRs = await client.execute({
+    sql: 'SELECT id, doviz_turu FROM banka_hesaplari WHERE company_id = ?',
+    args: [companyId]
+  });
+  const bankCurrencyMap = new Map((bankRs.rows || []).map(b => [String(b.id), String(b.doviz_turu || 'TRY')]));
+
+  const bankDeltas = new Map();
+  for (const r of rowsToDelete.values()) {
+    if (r.banka_id && (r.tutar || r.doviz_tutar)) {
+      const bankCurr = bankCurrencyMap.get(String(r.banka_id)) || r.doviz_turu || 'TRY';
+      const forwardDelta = computeBankDelta({
+        islemTuru: r.islem_turu,
+        tutar: r.tutar,
+        dovizTuru: bankCurr,
+        dovizTutar: bankCurr !== 'TRY' ? r.doviz_tutar : null,
+        aciklama: r.aciklama
+      });
+      if (forwardDelta !== 0) {
+        bankDeltas.set(r.banka_id, (bankDeltas.get(r.banka_id) || 0) - forwardDelta);
+      }
+    }
+  }
+
+  const stmts = [];
+
+  // Bağlı fatura_tahsilatlar kayıtlarını bul ve fatura odenen_tutar / odeme_durumu değerlerini geri al
+  for (let i = 0; i < allIds.length; i += CHUNK) {
+    const slice = allIds.slice(i, i + CHUNK);
+    const ph = slice.map(() => '?').join(',');
+    const ftRs = await client.execute({
+      sql: `SELECT * FROM fatura_tahsilatlar WHERE company_id = ? AND cari_hareket_id IN (${ph})`,
+      args: [companyId, ...slice]
+    }).catch(() => ({ rows: [] }));
+
+    const affectedInvoices = new Map();
+    for (const ft of ftRs.rows || []) {
+      const key = `${ft.fatura_tipi}:${ft.fatura_id}`;
+      affectedInvoices.set(key, (affectedInvoices.get(key) || 0) + (Number(ft.tutar) || 0));
+    }
+    for (const [key, removedPaid] of affectedInvoices.entries()) {
+      const [tip, faturaId] = key.split(':');
+      const table = tip === 'satis' ? 'satis_faturalari' : 'alis_faturalari';
+      const totalCol = tip === 'satis' ? 'alinan_ucret' : 'toplam_tutar';
+      const invRs = await client.execute({
+        sql: `SELECT ${totalCol} as total_amount, COALESCE(odenen_tutar, 0) as odenen_tutar FROM ${table} WHERE id = ? AND company_id = ?`,
+        args: [faturaId, companyId]
+      }).catch(() => ({ rows: [] }));
+      if (invRs.rows.length > 0) {
+        const totalAmt = Number(invRs.rows[0].total_amount) || 0;
+        const newPaid = Math.max(0, Math.round(((Number(invRs.rows[0].odenen_tutar) || 0) - removedPaid) * 100) / 100);
+        const newRem = Math.max(0, Math.round((totalAmt - newPaid) * 100) / 100);
+        const newStatus = newPaid <= 0.01 ? 'odenmedi' : (newRem <= 0.05 ? 'odendi' : 'kismi_odendi');
+        stmts.push({
+          sql: `UPDATE ${table} SET odenen_tutar = ?, kalan_tutar = ?, odeme_durumu = ?, odeme_tarihi = CASE WHEN ? <= 0.01 THEN NULL ELSE odeme_tarihi END WHERE id = ? AND company_id = ?`,
+          args: [newPaid, newRem, newStatus, newPaid, faturaId, companyId]
+        });
+      }
+    }
+    if ((ftRs.rows || []).length > 0) {
+      stmts.push({
+        sql: `DELETE FROM fatura_tahsilatlar WHERE company_id = ? AND cari_hareket_id IN (${ph})`,
+        args: [companyId, ...slice]
+      });
+    }
+
+    stmts.push({
+      sql: `DELETE FROM cari_hareketler WHERE company_id = ? AND id IN (${ph})`,
+      args: [companyId, ...slice]
+    });
+  }
+
+  for (const [bId, delta] of bankDeltas.entries()) {
+    const roundedDelta = Math.round(delta * 100) / 100;
+    if (roundedDelta !== 0) {
+      stmts.push({
+        sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+        args: [roundedDelta, bId, companyId]
+      });
+    }
+  }
+
+  if (stmts.length > 0) {
+    await client.batch(stmts, 'write');
+  }
+  return { deletedIds: allIds };
+}
+
+router.post('/api/cari-hareketler/bulk-delete', authMiddleware, async (req, res) => {
+  try {
+    const { ids } = req.body || {};
+    const result = await deleteMovementsInternal(req.user.companyId, ids);
+    res.json({ success: true, deletedCount: result.deletedIds.length, deletedIds: result.deletedIds });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+router.delete('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
+  try {
+    const result = await deleteMovementsInternal(req.user.companyId, [req.params.id]);
+    res.json({ success: true, deletedIds: result.deletedIds });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
 });
 // ============================================================
 // --- SATIŞ FATURALARI ---
@@ -434,9 +770,28 @@ router.post('/api/cek-senetler', authMiddleware, async (req, res) => {
 router.put('/api/cek-senetler/:id', authMiddleware, async (req, res) => {
   const c = req.body;
   try {
+    const oldRs = await client.execute({
+      sql: 'SELECT * FROM cek_senetler WHERE id = ? AND company_id = ? LIMIT 1',
+      args: [req.params.id, req.user.companyId]
+    });
+    const old = oldRs.rows[0];
+    if (!old) return res.status(404).json({ success: false, message: 'Çek/Senet bulunamadı' });
+
     await client.execute({
       sql: 'UPDATE cek_senetler SET tip=?,islem_tipi=?,cari_id=?,belge_no=?,tutar=?,vade_tarihi=?,verilis_tarihi=?,durum=?,aciklama=? WHERE id=? AND company_id = ?',
-      args: [n(c.tip),n(c.islemTipi),n(c.cariId),n(c.belgeNo),n(c.tutar),n(c.vadeTarihi),n(c.verilisTarihi),n(c.durum),n(c.aciklama),req.params.id, req.user.companyId]
+      args: [
+        n(c.tip !== undefined ? c.tip : old.tip),
+        n(c.islemTipi !== undefined ? c.islemTipi : old.islem_tipi),
+        n(c.cariId !== undefined ? c.cariId : old.cari_id),
+        n(c.belgeNo !== undefined ? c.belgeNo : old.belge_no),
+        n(c.tutar !== undefined ? c.tutar : old.tutar),
+        n(c.vadeTarihi !== undefined ? c.vadeTarihi : old.vade_tarihi),
+        n(c.verilisTarihi !== undefined ? c.verilisTarihi : old.verilis_tarihi),
+        n(c.durum !== undefined ? c.durum : old.durum),
+        n(c.aciklama !== undefined ? c.aciklama : old.aciklama),
+        req.params.id,
+        req.user.companyId
+      ]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -455,20 +810,24 @@ router.get('/api/banka-hesaplari', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `
-        SELECT 
+        SELECT
           b.*,
-          b.acilis_bakiyesi + COALESCE(
+          COALESCE(b.acilis_bakiyesi, 0) + COALESCE(
             (SELECT SUM(
-              CASE 
-                WHEN h.islem_turu IN ('tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir') THEN COALESCE(h.doviz_tutar, h.tutar)
-                WHEN h.islem_turu IN ('odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen') THEN -COALESCE(h.doviz_tutar, h.tutar)
-                WHEN h.islem_turu = 'transfer' AND UPPER(h.aciklama) LIKE '%GELEN%' THEN COALESCE(h.doviz_tutar, h.tutar)
-                WHEN h.islem_turu = 'transfer' THEN -COALESCE(h.doviz_tutar, h.tutar)
+              CASE
+                WHEN h.islem_turu IN ('tahsilat', 'satis_faturasi', 'alis_iade', 'cek_senet_alinan', 'diger_gelir')
+                  THEN (CASE WHEN b.doviz_turu IS NOT NULL AND b.doviz_turu != 'TRY' AND COALESCE(h.doviz_tutar, 0) > 0 THEN h.doviz_tutar ELSE h.tutar END)
+                WHEN h.islem_turu IN ('odeme', 'alis_faturasi', 'satis_iade', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen')
+                  THEN -(CASE WHEN b.doviz_turu IS NOT NULL AND b.doviz_turu != 'TRY' AND COALESCE(h.doviz_tutar, 0) > 0 THEN h.doviz_tutar ELSE h.tutar END)
+                WHEN h.islem_turu = 'transfer' AND UPPER(h.aciklama) LIKE '%GELEN%'
+                  THEN (CASE WHEN b.doviz_turu IS NOT NULL AND b.doviz_turu != 'TRY' AND COALESCE(h.doviz_tutar, 0) > 0 THEN h.doviz_tutar ELSE h.tutar END)
+                WHEN h.islem_turu = 'transfer'
+                  THEN -(CASE WHEN b.doviz_turu IS NOT NULL AND b.doviz_turu != 'TRY' AND COALESCE(h.doviz_tutar, 0) > 0 THEN h.doviz_tutar ELSE h.tutar END)
                 ELSE 0
               END
             ) FROM cari_hareketler h WHERE h.banka_id = b.id AND h.company_id = b.company_id), 0
           ) as hesaplanan_bakiye
-        FROM banka_hesaplari b 
+        FROM banka_hesaplari b
         WHERE b.company_id = ?
       `,
       args: [req.user.companyId]

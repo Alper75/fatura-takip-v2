@@ -15,13 +15,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8080
 
-# Kök bağımlılıkları yükle
+# Tüm çalışma zamanı bağımlılıklarını yükle (native C++ eklentisi yok)
 COPY package*.json ./
 RUN npm install --omit=dev
-
-# API bağımlılıklarını yükle
-COPY api/package*.json ./api/
-RUN cd api && npm install --omit=dev
 
 # Derlenmiş frontend dosyalarını ve backend kodlarını kopyala
 COPY --from=builder /app/dist ./dist

@@ -2,13 +2,24 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { stokApi } from '../services/stokApi';
 import type { IUrun, IDepo } from '../types/stok.types';
 
+const getTenantScopeKey = (): string => {
+  try {
+    const raw = localStorage.getItem('user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.companyId) return String(parsed.companyId);
+    }
+  } catch {}
+  return 'default';
+};
+
 export const STOK_KEYS = {
   all: ['stok'] as const,
-  urunler: () => [...STOK_KEYS.all, 'urunler'] as const,
-  depolar: () => [...STOK_KEYS.all, 'depolar'] as const,
-  hareketler: () => [...STOK_KEYS.all, 'hareketler'] as const,
-  kategoriler: () => [...STOK_KEYS.all, 'kategoriler'] as const,
-  kritik: () => [...STOK_KEYS.all, 'kritik'] as const,
+  urunler: () => [...STOK_KEYS.all, 'urunler', getTenantScopeKey()] as const,
+  depolar: () => [...STOK_KEYS.all, 'depolar', getTenantScopeKey()] as const,
+  hareketler: () => [...STOK_KEYS.all, 'hareketler', getTenantScopeKey()] as const,
+  kategoriler: () => [...STOK_KEYS.all, 'kategoriler', getTenantScopeKey()] as const,
+  kritik: () => [...STOK_KEYS.all, 'kritik', getTenantScopeKey()] as const,
 };
 
 // --- Critical Products Hook ---
@@ -171,7 +182,7 @@ export function useDeleteStokKategori() {
 // --- Product Invoices & Supplier History Hook ---
 export function useUrunFaturalari(urunId: string | null | undefined) {
   return useQuery({
-    queryKey: ['urunFaturalari', urunId],
+    queryKey: ['stok', 'urunFaturalari', getTenantScopeKey(), urunId],
     queryFn: () => stokApi.getUrunFaturalari(urunId!),
     enabled: !!urunId,
   });

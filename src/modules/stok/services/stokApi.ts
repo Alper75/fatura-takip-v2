@@ -58,6 +58,9 @@ export const stokApi = {
     method: 'POST',
     body: JSON.stringify(h)
   }),
+  iptalHareket: (id: string) => request(`/hareketler/${id}/iptal`, {
+    method: 'PUT'
+  }),
 
   // Counting Sessions
   getSayimlar: () => request<IStokSayim[]>('/sayimlar'),

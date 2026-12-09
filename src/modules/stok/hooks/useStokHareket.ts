@@ -80,17 +80,13 @@ export function useStokHareketIptal() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      // Placeholder: Real API endpoint needed for cancel
-      console.warn('Iptal işlemi henüz API tarafında desteklenmiyor:', id);
-      return true;
-    },
+    mutationFn: (id: string) => stokApi.iptalHareket(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: STOK_KEYS.all });
-      toast.success('Hareket başarıyla iptal edildi (Simüle).');
+      toast.success('Stok hareketi başarıyla iptal edildi.');
     },
     onError: (error: any) => {
-      toast.error('İptal işlemi başarısız: ' + error.message);
+      toast.error('İptal işlemi başarısız: ' + (error.message || 'Bilinmeyen hata'));
     },
   });
 }

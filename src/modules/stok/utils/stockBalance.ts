@@ -2,6 +2,7 @@ import type { IStokHareket } from '../types/stok.types';
 
 const INBOUND_TYPES = new Set<IStokHareket['tip']>([
   'GIRIS',
+  'DEVIR',
   'TRANSFER_GIRIS',
   'SAYIM_GIRIS',
 ]);
