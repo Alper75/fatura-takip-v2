@@ -170,12 +170,10 @@ export class EvrenClientService {
 
     const candidateModels = Array.from(new Set([
       preferredModel,
-      'gemma-4-31b',
-      'deepseek-v4-flash',
-      'qwen3.8-flash-next'
-    ].filter(Boolean))).slice(0, 3);
+      preferredModel === 'qwen3.8-flash-next' ? 'gemma-4-31b' : 'qwen3.8-flash-next'
+    ].filter(Boolean))).slice(0, 2);
 
-    let lastErr = '';
+    const modelErrors = [];
     for (const m of candidateModels) {
       try {
         const doRequest = () => fetch(this.chatEndpoint, {
@@ -190,7 +188,7 @@ export class EvrenClientService {
             max_tokens: 4096,
             temperature
           }),
-          signal: AbortSignal.timeout(22000)
+          signal: AbortSignal.timeout(45000)
         });
 
         let res = await doRequest();
@@ -204,27 +202,30 @@ export class EvrenClientService {
           const msg = data.choices?.[0]?.message;
           const content = msg?.content || msg?.reasoning_content || '';
           if (content && content.trim()) return content;
+          modelErrors.push(`${m}: boş yanıt`);
         } else {
           let errDetail = '';
           try {
             const ej = await res.json();
             errDetail = ej?.error?.message || ej?.message || JSON.stringify(ej);
           } catch (e) {}
-          lastErr = `HTTP ${res.status} (${m}): ${errDetail}`;
+          const errStr = `HTTP ${res.status} (${m}): ${errDetail}`;
+          modelErrors.push(errStr);
           if (res.status === 401) {
             throw new Error(`EVREN API Anahtarı geçersiz (HTTP 401): ${errDetail}`);
           }
-          console.warn(`[EvrenClient] Chat ${lastErr}`);
+          console.warn(`[EvrenClient] Chat ${errStr}`);
         }
       } catch (err) {
         if (err.message?.includes('HTTP 401')) throw err;
-        lastErr = `${m}: ${err.message}`;
+        const errStr = `${m}: ${err.message}`;
+        modelErrors.push(errStr);
         console.warn(`[EvrenClient] Chat çağrı hatası (${m}):`, err.message);
       }
     }
 
-    if (lastErr) {
-      throw new Error(`EVREN sohbet modeli yanıt vermedi (${lastErr})`);
+    if (modelErrors.length > 0) {
+      throw new Error(`EVREN sohbet modeli yanıt vermedi (${modelErrors.join(' | ')})`);
     }
     return '';
   }

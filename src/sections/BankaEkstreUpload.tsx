@@ -92,7 +92,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
           setAiBankaKurallari(res.kurallar.filter((k: any) => k.kural_tipi === 'banka' && k.anahtar_kelime && k.muhasebe_kodu));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [isOpen, apiFetch]);
 
   const normalizeString = (str: any) => {
@@ -118,7 +118,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
   const classifyTransaction = (aciklama: string, tip: 'borc' | 'alacak'): { tur: IslemTuru; cariId: string | null; kategoriId?: string | null; transferBankaId?: string | null; muhasebeKodu?: string } => {
     const cleanDesc = normalizeString(aciklama);
     const trUpperDesc = aciklama.toLocaleUpperCase('tr-TR');
-    
+
     // 0. Akıllı Kurallar (Masraf Kuralları + Akıllı Öğrenme Banka Kuralları) Kontrolü (En Yüksek Öncelik)
     for (const kural of masrafKurallari) {
       const keyword = (kural.anahtarKelime || '').toLocaleUpperCase('tr-TR');
@@ -172,7 +172,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     // 1. Kendi Bankalarımız Arası Transfer Kontrolü (Virman) - Öncelikli Olarak IBAN Kontrolü
     for (const otherBanka of bankaHesaplari) {
       if (otherBanka.id === bankaId) continue;
-      
+
       const hasIban = otherBanka.iban && noSpaceDesc.includes(normalizeString(otherBanka.iban).replace(/\s/g, ''));
       if (hasIban) {
         return { tur: 'transfer', cariId: null, transferBankaId: otherBanka.id, muhasebeKodu: otherBanka.muhasebeKodu };
@@ -182,7 +182,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     // 1.1 IBAN Eşleşmediyse Hesap No ve Kart No Kontrolü
     for (const otherBanka of bankaHesaplari) {
       if (otherBanka.id === bankaId) continue;
-      
+
       const cHesapNo = otherBanka.hesapNo ? otherBanka.hesapNo.replace(/\s/g, '') : '';
       const cKartNo = otherBanka.kartNo ? otherBanka.kartNo.replace(/\s/g, '') : '';
       const hasHesapNo = cHesapNo.length > 4 && noSpaceDesc.includes(cHesapNo);
@@ -195,19 +195,19 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
 
     // 2. Kredi Kartı Ödemesi Anahtar Kelime + Kart No Eşleşmesi
     if (cleanDesc.includes('KREDI KARTI') || cleanDesc.includes('KK ODEME')) {
-       for (const b of bankaHesaplari) {
-         if (b.kartNo && cleanDesc.includes(b.kartNo)) {
-           return { tur: 'kredi_karti_odemesi', cariId: null, transferBankaId: b.id };
-         }
-       }
+      for (const b of bankaHesaplari) {
+        if (b.kartNo && cleanDesc.includes(b.kartNo)) {
+          return { tur: 'kredi_karti_odemesi', cariId: null, transferBankaId: b.id };
+        }
+      }
     }
 
     // 3. Cari Eşleştirme (Gelişmiş)
     for (const cari of cariler) {
       const v = String(cari.vknTckn || '').trim();
       if (v && v.length > 5 && cleanDesc.includes(v)) {
-        return { 
-          tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
+        return {
+          tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
           cariId: cari.id,
           muhasebeKodu: cari.muhasebeKodu
         };
@@ -216,10 +216,10 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
 
     for (const b of bankaHesaplari) {
       if (b.id === bankaId) continue;
-      
+
       const bAdi = normalizeString(b.bankaAdi);
       const hAdi = normalizeString(b.hesapAdi);
-      
+
       const hasBankWord = (bAdi && bAdi.length > 3 && cleanDesc.includes(bAdi));
       const hasAccountWord = (hAdi && hAdi.length > 3 && cleanDesc.includes(hAdi));
 
@@ -233,10 +233,10 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     if (ibanInDesc) {
       const foundCari = cariler.find(c => (c.iban || '').replace(/\s/g, '') === ibanInDesc[0]);
       if (foundCari) {
-        return { 
-          tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
-          cariId: foundCari.id, 
-          muhasebeKodu: foundCari.muhasebeKodu 
+        return {
+          tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
+          cariId: foundCari.id,
+          muhasebeKodu: foundCari.muhasebeKodu
         };
       }
     }
@@ -260,10 +260,10 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
         .trim();
 
       if (cleanedU.length >= 4 && cleanDesc.includes(cleanedU)) {
-        return { 
-          tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
-          cariId: cari.id, 
-          muhasebeKodu: cari.muhasebeKodu 
+        return {
+          tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
+          cariId: cari.id,
+          muhasebeKodu: cari.muhasebeKodu
         };
       }
 
@@ -272,22 +272,22 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
       if (words.length >= 2) {
         const firstTwoWords = words[0] + ' ' + words[1];
         if (firstTwoWords.length >= 5 && cleanDesc.includes(firstTwoWords)) {
-           return { 
-             tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
-             cariId: cari.id, 
-             muhasebeKodu: cari.muhasebeKodu 
-           };
+          return {
+            tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
+            cariId: cari.id,
+            muhasebeKodu: cari.muhasebeKodu
+          };
         }
       }
 
       if (words.length >= 1) {
         const firstWord = words[0];
         if (firstWord.length >= 5 && cleanDesc.includes(firstWord)) {
-           return { 
-             tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
-             cariId: cari.id, 
-             muhasebeKodu: cari.muhasebeKodu 
-           };
+          return {
+            tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
+            cariId: cari.id,
+            muhasebeKodu: cari.muhasebeKodu
+          };
         }
       }
     }
@@ -313,9 +313,9 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
       }
     }
 
-    return { 
-      tur: tip === 'alacak' ? 'tahsilat' : 'odeme', 
-      cariId: null 
+    return {
+      tur: tip === 'alacak' ? 'tahsilat' : 'odeme',
+      cariId: null
     };
   };
 
@@ -545,11 +545,11 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
 
     return rawItems.length > 0
       ? rawItems.map((r) => ({
-          tarih: r.tarih,
-          aciklama: r.aciklama,
-          tutar: r.tutar,
-          tip: r.tip || 'alacak',
-        }))
+        tarih: r.tarih,
+        aciklama: r.aciklama,
+        tutar: r.tutar,
+        tip: r.tip || 'alacak',
+      }))
       : null;
   };
 
@@ -764,7 +764,7 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
         const rateObj = data?.rates?.[banka.dovizTuru];
         const kurVal = Number(rateObj?.ForexBuying || rateObj?.ForexSelling || 0);
         if (kurVal > 0) ratesByDate[d] = kurVal;
-      } catch {}
+      } catch { }
     }
 
     return rows.map(r => {
@@ -1108,8 +1108,8 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
       ? !!config.evrenApiKey
       : (config.activeProvider === 'grok' || config.activeProvider === 'xai')
         ? !!config.xaiApiKey
-        : (config.activeProvider === 'openai' 
-          ? !!config.openaiApiKey 
+        : (config.activeProvider === 'openai'
+          ? !!config.openaiApiKey
           : (config.activeProvider === 'nvidia' ? !!config.nvidiaApiKey : !!config.apiKey));
 
     if (!hasKey) {
@@ -1189,92 +1189,138 @@ export function BankaEkstreUpload({ bankaId, isOpen, onClose }: BankaEkstreUploa
     throw new Error(proxyRes?.message || 'Yapay zeka analiz sonucu alınamadı.');
   };
 
+  // Prompt boyutunu küçültüp EVREN/LLM zaman aşımını (timeout) önlemek için
+  // yalnızca banka hareketleriyle ilgili en alakalı hesapları (maks 120) ve carileri (maks 60) seçer.
+  const buildCompactAiContext = (rows: EkstreSatiri[]) => {
+    const descText = normalizeString(rows.map(r => r.aciklama || '').join(' '));
+    const descWords = new Set(
+      descText
+        .split(/[^A-Z0-9]+/)
+        .filter(w => w.length >= 4)
+    );
+
+    const bankRelevantPrefixes = [
+      '100', '102', '108', '120', '159', '195', '196',
+      '300', '309', '320', '329', '331', '335', '340',
+      '360', '361', '740', '760', '770', '780'
+    ];
+    const relevantAccs = lucaAccounts.filter(a => {
+      const k = String(a.kod || '').trim();
+      return bankRelevantPrefixes.some(p => k.startsWith(p));
+    });
+    const accPool = relevantAccs.length > 0 ? relevantAccs : lucaAccounts;
+
+    const scoredAccs = accPool.map(a => {
+      const nameNorm = normalizeString(a.ad || '');
+      let score = 0;
+      for (const w of nameNorm.split(/[^A-Z0-9]+/)) {
+        if (w.length >= 4 && descWords.has(w)) score += 10;
+      }
+      const k = String(a.kod || '').trim();
+      if (/^(770|780|360|361|335|309|300|102|108)/.test(k)) score += 2;
+      return { acc: a, score };
+    });
+    scoredAccs.sort((a, b) => b.score - a.score);
+    const sampleAccounts = scoredAccs
+      .slice(0, 120)
+      .map(x => `${x.acc.kod}: ${x.acc.ad}`)
+      .join('\n');
+
+    const scoredCariler = cariler.map(c => {
+      const nameNorm = normalizeString(c.unvan || '');
+      let score = 0;
+      for (const w of nameNorm.split(/[^A-Z0-9]+/)) {
+        if (w.length >= 4 && descWords.has(w)) score += 10;
+      }
+      return { cari: c, score };
+    });
+    scoredCariler.sort((a, b) => b.score - a.score);
+    const sampleCariler = scoredCariler
+      .slice(0, 60)
+      .map(x => `${x.cari.unvan}${x.cari.muhasebeKodu ? ` [${x.cari.muhasebeKodu}]` : ''}`)
+      .join('\n');
+
+    return { sampleAccounts, sampleCariler };
+  };
+
   const analyzeBatchWithAI = async () => {
     if (satirlar.length === 0) return;
     setIsAiAnalyzing(true);
 
     try {
       const pendingRows = satirlar.map((s, i) => ({ originalIndex: i, row: s })).filter(s => s.row.durum !== 'success');
-      
+
       if (pendingRows.length === 0) {
         toast.info('Tüm satırlar zaten eşleştirildi. Analiz edilecek kayıt yok.');
         setIsAiAnalyzing(false);
         return;
       }
 
-      const sampleAccounts = lucaAccounts.map(a => `${a.kod}: ${a.ad}`).join('\n');
-      const sampleCariler = cariler.map(c => `${c.unvan} (${c.vknTckn || 'VKN YOK'})`).join('\n');
+      const CHUNK_SIZE = 15;
+      let totalMatched = 0;
+      const totalChunks = Math.ceil(pendingRows.length / CHUNK_SIZE);
 
-      const transactionsToAnalyze = pendingRows.map(s => ({
-        id: s.originalIndex,
-        aciklama: s.row.aciklama,
-        tip: s.row.tip,
-        tutar: s.row.tutar
-      }));
+      for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+        const chunk = pendingRows.slice(cIdx * CHUNK_SIZE, (cIdx + 1) * CHUNK_SIZE);
+        const { sampleAccounts, sampleCariler } = buildCompactAiContext(chunk.map(x => x.row));
+        const transactionsToAnalyze = chunk.map(s => ({
+          id: s.originalIndex,
+          aciklama: String(s.row.aciklama || '').slice(0, 140),
+          tip: s.row.tip,
+          tutar: s.row.tutar
+        }));
 
-      const prompt = `Sen Türkiye Cumhuriyeti Tekdüzen Hesap Planı'na ve vergi mevzuatına üst düzeyde hâkim uzman ve kıdemli bir Mali Müşavirsin (SMMM).
-Görevin: Bir işletmenin banka ekstresi hareketlerini bir mali müşavir titizliğiyle analiz etmek, her işlem için en doğru Luca Muhasebe Kodunu ve İşlem Türünü belirlemektir.
+        const prompt = `Sen Türkiye Tekdüzen Hesap Planı'na hâkim uzman bir Mali Müşavirsin (SMMM).
+Aşağıdaki banka hareketlerini analiz et, her biri için en uygun Luca Muhasebe Kodunu ve İşlem Türünü belirle.
 
-TEMEL MUHASEBE VE BANKA KAYIT KURALLARI:
-1. Müşteriden Tahsilat (Para Girişi / Alacak): Borç 102 Bankalar, Alacak 120 Alıcılar. İşlem Türü: "tahsilat"
-2. Tedarikçiye/Satıcıya Ödeme (Para Çıkışı / Borç): Borç 320 Satıcılar, Alacak 102 Bankalar. İşlem Türü: "odeme"
-3. Banka Masrafı, POS Komisyonu, EFT/Havale Ücreti, BSMV: Borç 770/780 Giderler, Alacak 102 Bankalar. İşlem Türü: "banka_masrafi"
-4. Maaş ve Personel Ödemeleri: Borç 335 Personele Borçlar, Alacak 102 Bankalar. İşlem Türü: "maas_odemesi"
-5. Vergi, Harç, SGK ve KDV Ödemeleri: Borç 360/361 Ödenecek Yükümlülükler, Alacak 102 Bankalar. İşlem Türü: "vergi_kdv"
-6. Kredi Kartı / Kredi Geri Ödemeleri: Borç 300/400 Banka Kredileri veya Kredi Kartı Hesabı, Alacak 102. İşlem Türü: "kredi_karti_odemesi"
-7. Diğer Şirket Genel Giderleri: Borç 770 Genel Yönetim Giderleri. İşlem Türü: "genel_gider"
+KURALLAR:
+- Para Girişi (alacak): Müşteri tahsilatı (120) -> "tahsilat"
+- Para Çıkışı (borc): Satıcı ödemesi (320) -> "odeme", Banka masrafı/komisyon/BSMV (770/780) -> "banka_masrafi", Maaş (335) -> "maas_odemesi", Vergi/SGK (360/361) -> "vergi_kdv" veya "ssk_odemesi", Kredi kartı (300/309) -> "kredi_karti_odemesi", Diğer gider (770) -> "genel_gider"
 
-Eğer kayıtlı Cariler listesinde bir firma unvanı ile açıklamadaki unvan/isim/VKN eşleşiyorsa (kısmi isim benzerliklerini de gözet), ilgili Cari Unvanını döndür.
-
-LUCA HESAP PLANI:
+LUCA HESAP PLANI (İlgili Alt Hesaplar):
 ${sampleAccounts}
 
 KAYITLI CARİLER:
 ${sampleCariler}
 
-ANALİZ EDİLECEK HAREKETLER:
+ANALİZ EDİLECEK HAREKETLER (${cIdx + 1}/${totalChunks}):
 ${JSON.stringify(transactionsToAnalyze)}
 
-SADECE geçerli bir JSON döndür. Beklenen format:
-{
-  "sonuclar": [
-    {
-      "id": 0,
-      "muhasebeKodu": "Luca hesap planından seçilen en uygun kod (örn: 120.01.001 veya 320.01.001 veya 770.01.005)",
-      "islemTuru": "tahsilat",
-      "cariUnvan": "Eşleşen Cari Unvanı veya null"
-    }
-  ]
-}`;
+SADECE geçerli JSON döndür:
+{"sonuclar":[{"id":0,"muhasebeKodu":"120.01.001","islemTuru":"tahsilat","cariUnvan":null}]}`;
 
-      const parsed = await executeAiAnalysis(prompt);
+        const parsed = await executeAiAnalysis(prompt);
+        const sonuclar = parsed.sonuclar || (Array.isArray(parsed) ? parsed : null);
 
-      const sonuclar = parsed.sonuclar || (Array.isArray(parsed) ? parsed : null);
+        if (Array.isArray(sonuclar) && sonuclar.length > 0) {
+          totalMatched += sonuclar.length;
+          setSatirlar(prev => {
+            const newState = [...prev];
+            sonuclar.forEach((res: any) => {
+              const idx = Number(res.id);
+              if (newState[idx]) {
+                let cariId = newState[idx].eslesenCariId;
+                if (!cariId && res.cariUnvan) {
+                  const found = cariler.find(c => c.unvan && c.unvan.toLowerCase().includes(String(res.cariUnvan).toLowerCase()));
+                  if (found) cariId = found.id;
+                }
 
-      if (sonuclar) {
-        setSatirlar(prev => {
-          const newState = [...prev];
-          sonuclar.forEach((res: any) => {
-            const idx = res.id;
-            if (newState[idx]) {
-              let cariId = newState[idx].eslesenCariId;
-              if (!cariId && res.cariUnvan) {
-                const found = cariler.find(c => c.unvan === res.cariUnvan);
-                if (found) cariId = found.id;
+                newState[idx] = {
+                  ...newState[idx],
+                  muhasebeKodu: res.muhasebeKodu,
+                  önerilenTur: res.islemTuru,
+                  eslesenCariId: cariId,
+                  durum: 'success'
+                };
               }
-
-              newState[idx] = {
-                ...newState[idx],
-                muhasebeKodu: res.muhasebeKodu,
-                önerilenTur: res.islemTuru,
-                eslesenCariId: cariId,
-                durum: 'success'
-              };
-            }
+            });
+            return newState;
           });
-          return newState;
-        });
-        toast.success('Toplu AI analizi tamamlandı.');
+        }
+      }
+
+      if (totalMatched > 0) {
+        toast.success(`Toplu AI analizi tamamlandı (${totalMatched} satır eşleştirildi).`);
       } else {
         toast.warning('Yapay zekadan uygun formatta sonuç alınamadı.');
       }
@@ -1290,29 +1336,26 @@ SADECE geçerli bir JSON döndür. Beklenen format:
     const satir = satirlar[index];
     if (!satir) return;
 
-    // Satır bazlı analiz için de aynı mantığı tek satır için çalıştırabiliriz.
     updateSatir(index, { durum: 'pending' });
 
     try {
-      const sampleAccounts = lucaAccounts.map(a => `${a.kod}: ${a.ad}`).join('\n');
-      
-      const prompt = `Sen Türkiye Tekdüzen Hesap Planı'na ve banka muhasebe kayıtlarına tam hâkim kıdemli bir Mali Müşavirsin (SMMM).
-Aşağıdaki banka hareketini bir mali müşavir titizliğiyle analiz et: "${satir.aciklama}" (Tutar: ${satir.tutar}, Tip: ${satir.tip}).
+      const { sampleAccounts, sampleCariler } = buildCompactAiContext([satir]);
 
-TEMEL KURALLAR:
-- Para Girişi ise genelde müşteriden tahsilat (120 Alıcılar) veya POS tahsilatıdır.
-- Para Çıkışı ise tedarikçi ödemesi (320 Satıcılar), vergi/sgk (360/361), maaş (335), kredi kartı veya banka masrafıdır (770/780).
-- Verilen Luca Hesap Planından bu işleme en uygun alt hesap kodunu seç ve işlem türünü belirle.
+      const prompt = `Sen Türkiye Tekdüzen Hesap Planı'na hâkim uzman bir Mali Müşavirsin (SMMM).
+Aşağıdaki banka hareketini analiz et: "${satir.aciklama}" (Tutar: ${satir.tutar}, Tip: ${satir.tip}).
+
+KURALLAR:
+- Para Girişi (alacak): Müşteri tahsilatı (120) veya POS tahsilatı.
+- Para Çıkışı (borc): Satıcı ödemesi (320), vergi/sgk (360/361), maaş (335), kredi kartı (300/309) veya banka masrafı (770/780).
 
 LUCA HESAP PLANI:
 ${sampleAccounts}
 
+KAYITLI CARİLER:
+${sampleCariler}
+
 SADECE JSON döndür:
-{
-  "muhasebeKodu": "Luca listesinden en uygun kod",
-  "islemTuru": "tahsilat | odeme | vergi_kdv | maas_odemesi | banka_masrafi | kredi_karti_odemesi | genel_gider",
-  "cariUnvan": "Tahmin edilen cari unvanı veya null"
-}`;
+{"muhasebeKodu":"770.01.001","islemTuru":"tahsilat | odeme | vergi_kdv | ssk_odemesi | maas_odemesi | banka_masrafi | kredi_karti_odemesi | genel_gider","cariUnvan":null}`;
 
       const res = await executeAiAnalysis(prompt);
 
@@ -1360,7 +1403,7 @@ SADECE JSON döndür:
 
         <div className="py-6 space-y-6">
           {satirlar.length === 0 ? (
-            <div 
+            <div
               className={cn(
                 "border-2 border-dashed rounded-2xl p-12 text-center transition-colors",
                 isProcessing
@@ -1470,7 +1513,7 @@ SADECE JSON döndür:
                     <TableRow className="bg-slate-50">
                       <TableHead className="w-24">Tarih</TableHead>
                       <TableHead>Açıklama</TableHead>
-                       <TableHead className="text-right">Tutar</TableHead>
+                      <TableHead className="text-right">Tutar</TableHead>
                       <TableHead className="w-48">Cari / Hesap</TableHead>
                       <TableHead className="w-40">Muhasebe Kodu</TableHead>
                       <TableHead className="w-10"></TableHead>
@@ -1479,8 +1522,8 @@ SADECE JSON döndür:
                   <TableBody>
                     {satirlar.slice(0, visibleCount).map((s, idx) => (
                       <TableRow key={idx} className={cn(
-                        s.durum === 'success' ? 'bg-blue-50/30' : 
-                        s.durum === 'warning' ? 'bg-amber-50/30' : ''
+                        s.durum === 'success' ? 'bg-blue-50/30' :
+                          s.durum === 'warning' ? 'bg-amber-50/30' : ''
                       )}>
                         <TableCell className="text-[11px] font-medium">{s.tarih?.split('-').reverse().join('.')}</TableCell>
                         <TableCell>
@@ -1507,37 +1550,37 @@ SADECE JSON döndür:
                           <div className="space-y-1.5 min-w-[140px]">
                             {/* Cari / Banka Seçimi - Styled Native Select */}
                             <div className="relative group">
-                              <select 
+                              <select
                                 className="w-full h-8 text-[11px] bg-white border border-slate-200 rounded-md px-2 pr-6 outline-none focus:border-indigo-500 cursor-pointer hover:bg-slate-50 shadow-sm appearance-none transition-all"
-                                value={s.transferBankaId ? 'transfer-' + s.transferBankaId : s.eslesenCariId ? s.eslesenCariId : s.kategoriId ? 'cat-' + s.kategoriId : 'sistem'} 
+                                value={s.transferBankaId ? 'transfer-' + s.transferBankaId : s.eslesenCariId ? s.eslesenCariId : s.kategoriId ? 'cat-' + s.kategoriId : 'sistem'}
                                 onChange={(e) => {
                                   const v = e.target.value;
                                   if (v.startsWith('transfer-')) {
                                     const tId = v.replace('transfer-', '');
                                     const tBank = bankaHesaplari.find(b => b.id === tId);
-                                    updateSatir(idx, { 
-                                      eslesenCariId: null, 
-                                      kategoriId: null, 
-                                      transferBankaId: tId, 
-                                      önerilenTur: 'transfer', 
+                                    updateSatir(idx, {
+                                      eslesenCariId: null,
+                                      kategoriId: null,
+                                      transferBankaId: tId,
+                                      önerilenTur: 'transfer',
                                       muhasebeKodu: tBank?.muhasebeKodu || s.muhasebeKodu,
                                       durum: 'success'
                                     });
                                   } else if (v.startsWith('cat-')) {
                                     const catId = v.replace('cat-', '');
                                     const cat = giderKategorileri.find(k => k.id === catId);
-                                    updateSatir(idx, { 
-                                      eslesenCariId: null, 
-                                      kategoriId: catId, 
-                                      transferBankaId: null, 
+                                    updateSatir(idx, {
+                                      eslesenCariId: null,
+                                      kategoriId: catId,
+                                      transferBankaId: null,
                                       önerilenTur: 'genel_gider',
                                       muhasebeKodu: cat?.muhasebeKodu || s.muhasebeKodu
                                     });
                                   } else {
                                     const foundCari = cariler.find(c => c.id === v);
-                                    updateSatir(idx, { 
-                                      eslesenCariId: v === 'sistem' ? null : v, 
-                                      kategoriId: null, 
+                                    updateSatir(idx, {
+                                      eslesenCariId: v === 'sistem' ? null : v,
+                                      kategoriId: null,
                                       transferBankaId: null,
                                       muhasebeKodu: foundCari?.muhasebeKodu || s.muhasebeKodu
                                     });
@@ -1547,19 +1590,19 @@ SADECE JSON döndür:
                                 <option value="sistem">Eşleşme Yok (Seçin)</option>
                                 <optgroup label="SİSTEM KATEGORİLERİ">
                                   {SYSTEM_CATEGORIES.map(cat => (
-                                    <option key={'cat-'+cat.id} value={'cat-'+cat.id}>{cat.ad}</option>
+                                    <option key={'cat-' + cat.id} value={'cat-' + cat.id}>{cat.ad}</option>
                                   ))}
                                 </optgroup>
                                 {giderKategorileri.filter(k => !SYSTEM_CATEGORIES.some(s => s.id === k.id)).length > 0 && (
                                   <optgroup label="ÖZEL GİDER KATEGORİLERİ">
                                     {giderKategorileri.filter(k => !SYSTEM_CATEGORIES.some(s => s.id === k.id)).map(k => (
-                                      <option key={'cat-'+k.id} value={'cat-'+k.id}>{k.ad}</option>
+                                      <option key={'cat-' + k.id} value={'cat-' + k.id}>{k.ad}</option>
                                     ))}
                                   </optgroup>
                                 )}
                                 <optgroup label="BANKALAR (TRANSFER)">
                                   {bankaHesaplari.filter(b => b.id !== bankaId).map(b => (
-                                    <option key={'transfer-'+b.id} value={'transfer-'+b.id}>{b.hesapAdi}</option>
+                                    <option key={'transfer-' + b.id} value={'transfer-' + b.id}>{b.hesapAdi}</option>
                                   ))}
                                 </optgroup>
                                 <optgroup label="CARİLER (MÜŞTERİ/TEDARİKÇİ)">
@@ -1576,15 +1619,15 @@ SADECE JSON döndür:
                                 </optgroup>
                               </select>
                               <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-40 group-hover:opacity-60 transition-opacity">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
                               </div>
                             </div>
 
                             {/* İşlem Türü Seçimi - Styled Native Select */}
                             <div className="relative group">
-                              <select 
+                              <select
                                 className="w-full h-8 text-[11px] bg-indigo-50/50 border border-slate-200 border-dashed rounded-md px-2 pr-6 outline-none focus:border-indigo-500 cursor-pointer hover:bg-white transition-all appearance-none"
-                                value={s.önerilenTur} 
+                                value={s.önerilenTur}
                                 onChange={(e) => updateSatir(idx, { önerilenTur: e.target.value as any })}
                               >
                                 <option value="tahsilat">Müşteri Tahsilatı</option>
@@ -1597,22 +1640,22 @@ SADECE JSON döndür:
                                 <option value="genel_gider">Genel Gider</option>
                               </select>
                               <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-40 group-hover:opacity-60 transition-opacity">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
                               </div>
                             </div>
                           </div>
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2 min-w-[170px]">
-                            <LucaAccountSelect 
-                              value={s.muhasebeKodu || ''} 
+                            <LucaAccountSelect
+                              value={s.muhasebeKodu || ''}
                               onChange={(code: string) => {
                                 const cleanCode = (code || '').trim();
                                 const otherBank = bankaHesaplari.find(b => b.id !== bankaId && b.muhasebeKodu && b.muhasebeKodu.trim() === cleanCode);
                                 if (otherBank) {
-                                  updateSatir(idx, { 
-                                    muhasebeKodu: code, 
-                                    transferBankaId: otherBank.id, 
+                                  updateSatir(idx, {
+                                    muhasebeKodu: code,
+                                    transferBankaId: otherBank.id,
                                     önerilenTur: 'transfer',
                                     eslesenCariId: null,
                                     kategoriId: null,
@@ -1625,9 +1668,9 @@ SADECE JSON döndür:
                               placeholder="Koda eşle..."
                               className="h-8 text-[11px]"
                             />
-                             <Button 
-                              variant="ghost" 
-                              size="icon" 
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               className="h-8 w-8 hover:bg-indigo-50 text-indigo-400 shrink-0"
                               onClick={() => analyzeRowWithAI(idx)}
                               disabled={isAiAnalyzing}
@@ -1654,8 +1697,8 @@ SADECE JSON döndür:
 
               {satirlar.length > visibleCount && (
                 <div className="flex justify-center pt-2">
-                  <Button 
-                    variant="outline" 
+                  <Button
+                    variant="outline"
                     className="w-full py-6 text-slate-500 border-dashed hover:bg-slate-50"
                     onClick={() => setVisibleCount(prev => prev + 100)}
                   >
