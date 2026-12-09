@@ -564,19 +564,32 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
     const runEvren = async () => {
       if (!evrenApiKey) return null;
       try {
-        console.log(`[AI Proxy][EVREN] Analiz çağrılıyor... Model: ${evrenModel || 'dots-ocr'}`);
-        const result = await evrenClient.analyzeDocument({
-          imageBase64: fileBase64,
-          mimeType: mimeType || 'image/jpeg',
-          apiKey: evrenApiKey,
-          model: evrenModel || 'dots-ocr',
-          prompt: prompt,
-          systemPrompt: MALI_MUSAVIR_SYSTEM_PROMPT
-        });
-
-        if (result) return result;
+        if (!fileBase64) {
+          console.log(`[AI Proxy][EVREN] Metin/Chat analizi çağrılıyor... Model: ${evrenModel || 'gemma-4-31b'}`);
+          const chatRes = await evrenClient.chatCompletion({
+            messages: [
+              { role: 'system', content: MALI_MUSAVIR_SYSTEM_PROMPT },
+              { role: 'user', content: `${prompt}\nÖNEMLİ: SADECE geçerli bir JSON döndür. Açıklama metni ekleme.` }
+            ],
+            apiKey: evrenApiKey,
+            model: evrenModel || 'gemma-4-31b',
+            temperature: 0.1
+          });
+          if (chatRes) return chatRes;
+        } else {
+          console.log(`[AI Proxy][EVREN] Görsel/Belge analizi çağrılıyor... Model: ${evrenModel || 'dots-ocr'}`);
+          const result = await evrenClient.analyzeDocument({
+            imageBase64: fileBase64,
+            mimeType: mimeType || 'image/jpeg',
+            apiKey: evrenApiKey,
+            model: evrenModel || 'dots-ocr',
+            prompt: prompt,
+            systemPrompt: MALI_MUSAVIR_SYSTEM_PROMPT
+          });
+          if (result) return result;
+        }
       } catch (err) {
-        lastProviderError = `EVREN (${evrenModel || 'dots-ocr'}): ${err.message}`;
+        lastProviderError = `EVREN (${evrenModel || (fileBase64 ? 'dots-ocr' : 'gemma-4-31b')}): ${err.message}`;
         console.warn('[AI Proxy][EVREN] Hata:', err.message);
       }
       return null;

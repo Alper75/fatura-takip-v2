@@ -155,22 +155,30 @@ export class EvrenClientService {
 
   /**
    * EVREN Chat Completions API (POST /v1/chat/completions)
+   * Metin tabanlı analizler (banka ekstresi, muhasebe kodlama, mutabakat vb.) ve Vision sohbet için kullanılır.
    */
   async chatCompletion({ messages, apiKey, model = 'gemma-4-31b', temperature = 0.1 }) {
     if (!apiKey) throw new Error('EVREN API Key eksik.');
 
     await this.ensureTermsAccepted(apiKey);
 
+    // OCR-only modeller /v1/chat/completions ucunda çalışmaz; metin çağrısında otomatik sohbet modeline geç
+    const ocrOnlyModels = new Set(['dots-ocr', 'deepseek-ocr-2']);
+    const preferredModel = model && !ocrOnlyModels.has(String(model).trim().toLowerCase())
+      ? String(model).trim()
+      : 'gemma-4-31b';
+
     const candidateModels = Array.from(new Set([
-      model,
+      preferredModel,
       'gemma-4-31b',
       'deepseek-v4-flash',
       'qwen3.8-flash-next'
     ].filter(Boolean))).slice(0, 3);
 
+    let lastErr = '';
     for (const m of candidateModels) {
       try {
-        const res = await fetch(this.chatEndpoint, {
+        const doRequest = () => fetch(this.chatEndpoint, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${apiKey.trim()}`,
@@ -182,13 +190,19 @@ export class EvrenClientService {
             max_tokens: 4096,
             temperature
           }),
-          signal: AbortSignal.timeout(18000)
+          signal: AbortSignal.timeout(22000)
         });
+
+        let res = await doRequest();
+        if (res.status === 403) {
+          await this.ensureTermsAccepted(apiKey, true);
+          res = await doRequest();
+        }
 
         if (res.ok) {
           const data = await res.json();
           const msg = data.choices?.[0]?.message;
-          const content = msg?.content || '';
+          const content = msg?.content || msg?.reasoning_content || '';
           if (content && content.trim()) return content;
         } else {
           let errDetail = '';
@@ -196,25 +210,46 @@ export class EvrenClientService {
             const ej = await res.json();
             errDetail = ej?.error?.message || ej?.message || JSON.stringify(ej);
           } catch (e) {}
+          lastErr = `HTTP ${res.status} (${m}): ${errDetail}`;
           if (res.status === 401) {
             throw new Error(`EVREN API Anahtarı geçersiz (HTTP 401): ${errDetail}`);
           }
-          console.warn(`[EvrenClient] Chat HTTP ${res.status} (${m}): ${errDetail}`);
+          console.warn(`[EvrenClient] Chat ${lastErr}`);
         }
       } catch (err) {
         if (err.message?.includes('HTTP 401')) throw err;
+        lastErr = `${m}: ${err.message}`;
         console.warn(`[EvrenClient] Chat çağrı hatası (${m}):`, err.message);
       }
     }
 
+    if (lastErr) {
+      throw new Error(`EVREN sohbet modeli yanıt vermedi (${lastErr})`);
+    }
     return '';
   }
 
   /**
-   * Belge Analizi ve Çıkarımı:
-   * Görsel modeli (qwen3-vl-30b) veya OCR modeli (dots-ocr / deepseek-ocr-2) + EVREN LLM hibrit akışı
+   * Belge & Metin Analizi:
+   * - Görsel yoksa (banka ekstresi, metin analizi vb.) doğrudan /v1/chat/completions LLM ucunu kullanır.
+   * - Görsel varsa Vision modeli (qwen3-vl-30b) veya OCR (dots-ocr / deepseek-ocr-2) + EVREN LLM hibrit akışını çalıştırır.
    */
   async analyzeDocument({ imageBase64, mimeType = 'image/jpeg', apiKey, model = 'dots-ocr', prompt = '', systemPrompt = '' }) {
+    // 0. Durum: Görsel yoksa doğrudan metin tabanlı LLM sohbet ucunu (/v1/chat/completions) kullan
+    if (!imageBase64) {
+      const messages = [];
+      if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+      messages.push({
+        role: 'user',
+        content: `${prompt}\nÖNEMLİ: SADECE geçerli JSON döndür. Açıklama metni ekleme.`
+      });
+      return await this.chatCompletion({
+        messages,
+        apiKey,
+        model: model || 'gemma-4-31b'
+      });
+    }
+
     let formattedImage = imageBase64;
     if (formattedImage && !formattedImage.startsWith('data:')) {
       formattedImage = `data:${mimeType || 'image/jpeg'};base64,${imageBase64}`;
