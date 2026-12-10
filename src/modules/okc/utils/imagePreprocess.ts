@@ -150,8 +150,8 @@ function applyAdaptiveDocumentClean(
     }
   }
 
-  // Pencere yarıçapı (yaklaşık karakter yüksekliğinin 2 katı)
-  const r = Math.max(14, Math.min(28, Math.round(Math.min(w, h) / 36)));
+  // Büyük pencere yarıçapı (kalın TOPKDV / TOPLAM fontlarının içi boşalmasın, telefon gölgesi yumuşak temizlensin)
+  const r = Math.max(28, Math.min(60, Math.round(Math.min(w, h) / 16)));
 
   for (let y = 0; y < h; y++) {
     const y1 = Math.max(0, y - r);
@@ -169,20 +169,19 @@ function applyAdaptiveDocumentClean(
         integral[iY1 + x2 + 1] -
         integral[iY2 + x1] +
         integral[iY1 + x1];
-      const localMean = sum / area;
+      const localMean = Math.max(40, sum / area);
       const lum = gray[rowOff + x];
 
-      // Yumuşak adaptif eşik: arka yüz sızması (fark < 14) beyazlaşır, gerçek siyah mürekkep keskinleşir
-      const diff = localMean - lum;
-      let out: number;
-      if (diff <= 13) {
-        out = 255;
-      } else if (diff >= 38) {
-        out = 0;
+      // Yumuşak aydınlatma normalizasyonu (Division-based illumination normalization):
+      // Telefon gölgesi ve kağıt rengi eşitlenir, kalın siyah yazılar ve ince rakamlar bozulmaz.
+      let norm = (lum / localMean) * 248;
+      // Arka yüz soluk yazı sızmasını beyaza çek, gerçek mürekkebi netleştir
+      if (norm >= 224) {
+        norm = 255;
       } else {
-        // Ara geçiş (anti-aliasing korur, Tesseract v5+ LSTM yumuşak kenarları çok daha iyi okur)
-        out = Math.round(255 - ((diff - 13) / 25) * 255);
+        norm = (norm - 175) * 1.75 + 175;
       }
+      const out = Math.max(0, Math.min(255, Math.round(norm)));
 
       const idx = (rowOff + x) * 4;
       data[idx] = out;

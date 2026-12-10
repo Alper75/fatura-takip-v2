@@ -50,11 +50,13 @@ export function parseTrNumber(raw: string): number {
 }
 
 /**
- * Bir satırdaki tüm parasal tutarları çeker (örn: "*3.508,60", "x*1.499,00", "*-89, 99")
+ * Bir satırdaki tüm parasal tutarları çeker (örn: "*3.508,60", "x*1.499,00", "*-89, 99", "*285 00", "*45. 00")
  */
 function extractAmountsFromLine(line: string): number[] {
-  // Virgülden sonra bazen OCR boşluk bırakır ("89, 99") -> normalize et
-  const cleaned = line.replace(/(\d),\s+(\d{2})\b/g, '$1,$2');
+  // Virgülden/noktadan sonra boşluk ("89, 99", "45. 00") veya yıldızlı boşluklu kuruş ("*285 00") normalize et
+  const cleaned = line
+    .replace(/(\d)[.,]\s+(\d{2})\b/g, '$1,$2')
+    .replace(/([*xX]\d{1,5})\s+(\d{2})(?!\d)/g, '$1,$2');
   const matches = cleaned.match(/[xX*W₺-]?\s*\d{1,3}(?:[.,]\d{3})+[.,]\d{2}|[xX*W₺-]?\s*\d+[.,]\d{2}/g);
   if (!matches) return [];
   return matches.map((m) => parseTrNumber(m)).filter((v) => v > 0);
@@ -138,9 +140,10 @@ function extractKdvRateFromLine(upperLine: string, hasAmount: boolean): 0 | 1 | 
     if (n === 18 || n === 20) return 20;
   }
 
-  // Termal fişlerde Tesseract "%" karakterini sıklıkla "4", "K", "X" olarak okur (örn: "18383 420 *1.499,00")
-  if (hasAmount) {
-    const m4 = upperLine.match(/(?:^|\s)[4KX](01|10|20|08|18)(?=\s|$|[-—*xX])/);
+  // Termal fişlerde Tesseract "%" karakterini sıklıkla "4", "K", "X", "B", "U", "*" olarak okur
+  // Örn: "18383 420 *1.499,00", "Latte Orta Tw B10 *180,00", "ÇEK PAS u20 *129,90", "Xx20 *589,90", "Mini Cookies *10"
+  if (hasAmount || /\*\s*(0?1|10|20)\b/.test(upperLine)) {
+    const m4 = upperLine.match(/(?:^|\s)[4KXBSU*]{1,2}(01|10|20|08|18)(?=\s|$|[-—*xX>])/);
     if (m4) {
       const n = parseInt(m4[1], 10);
       if (n === 1) return 1;
@@ -154,19 +157,19 @@ function extractKdvRateFromLine(upperLine: string, hasAmount: boolean): 0 | 1 | 
 
 export function detectDocumentType(rawText: string, hint?: OkcBelgeTipi): OkcBelgeTipi {
   const upper = (rawText || '').toLocaleUpperCase('tr-TR');
-  const zSignals = [
+  // Normal her ÖKC fişinin altında EKÜ NO ve Z NO yazar; FİŞ NO / BİLGİ FİŞİ / PARA ÜSTÜ varsa kesinlikle ÖKC fişidir!
+  const strongReceiptSignals = /F[İI][ŞS]\s*N[O0ÜU]|B[İI]LG[İI]\s*F[İI][ŞS][İI]|PARA\s*[ÜU]ST[ÜU]|E-ARS[İI]V\s*FATURA/.test(upper);
+  const strongZSignals = [
     /Z\s*[-:]?\s*RAPORU/,
     /G[ÜU]N\s*SONU\s*RAPOR/,
     /MAL[İI]\s*RAPOR/,
-    /Z\s*[-:]?\s*NO\s*[:.]?\s*\d+/,
     /G[ÜU]NL[ÜU]K\s*TOPLAM/,
     /K[ÜU]M[ÜU]LAT[İI]F/,
     /Z\s*SAYACI/,
-    /EK[ÜU]\s*NO/,
   ];
-  const score = zSignals.reduce((acc, rx) => acc + (rx.test(upper) ? 1 : 0), 0);
-  if (score >= 2) return 'z_raporu';
-  if (score === 1 && hint === 'z_raporu') return 'z_raporu';
+  const zScore = strongZSignals.reduce((acc, rx) => acc + (rx.test(upper) ? 1 : 0), 0);
+  if (zScore >= 2) return 'z_raporu';
+  if (zScore === 1 && !strongReceiptSignals) return 'z_raporu';
   return hint || 'okc_fis';
 }
 
@@ -252,6 +255,7 @@ export function parseTurkishReceiptText(
   let araToplam = 0;
   let kdvTutari = 0;
   let nakitTutar = 0;
+  let paraUstuTutar = 0;
   let krediKartiTutar = 0;
   let yemekKartiTutar = 0;
   let indirimToplam = 0;
@@ -311,9 +315,9 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Genel Toplam / Günlük Toplam
+    // Genel Toplam / Günlük Toplam (TOPLAM, T0PLAM, YOPLAM, TA LAM)
     if (
-      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)T[O0]PLAM|T[O0]PLAM\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM/.test(u) &&
+      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)[TY][O0]PLAM|T[O0]PLAM\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM/.test(u) &&
       !/ARA\s*T[O0]PLAM|KDV|K[ÜU]M[ÜU]LAT[İI]F|BELGE|ADET/.test(u)
     ) {
       if (lineAmount > 0) toplamTutar = lineAmount;
@@ -337,8 +341,14 @@ export function parseTurkishReceiptText(
       continue;
     }
 
+    // Para Üstü (Nakit verilen tutardan düşülerek net ödeme bulunur: 200 - 20 = 180, 1000 - 155 = 845)
+    if (/PARA\s*[ÜU]ST[ÜU]/.test(u)) {
+      if (lineAmount > 0) paraUstuTutar = Math.max(paraUstuTutar, lineAmount);
+      continue;
+    }
+
     // Nakit
-    if (/NAK[İI]T|PE[ŞS][İI]N/.test(u) && !/PARA\s*[ÜU]ST[ÜU]/.test(u)) {
+    if (/NAK[İI]T|PE[ŞS][İI]N/.test(u)) {
       if (lineAmount > 0) nakitTutar = Math.max(nakitTutar, lineAmount);
       continue;
     }
@@ -395,8 +405,21 @@ export function parseTurkishReceiptText(
     calcBucketsFromGross(brut0, brut1, brut10, brut20);
   }
 
+  // Nakit tutardan Para Üstü düşülerek net nakit ödeme hesaplanır (örn: 1000 - 155 = 845, 200 - 20 = 180)
+  if (nakitTutar > 0 && paraUstuTutar > 0 && nakitTutar > paraUstuTutar) {
+    nakitTutar = round2(nakitTutar - paraUstuTutar);
+  }
+
   // TOPLAM tutarı akıllı seçim ve çapraz doğrulama:
+  const bucketGrossSum = round2(
+    kdv0Matrah + kdv1Matrah + kdv1Tutar + kdv10Matrah + kdv10Tutar + kdv20Matrah + kdv20Tutar
+  );
   const paidRawSum = round2(nakitTutar + krediKartiTutar + yemekKartiTutar);
+
+  // Eğer TOPLAM okunmadıysa: önce KDV oranlı ürün satırlarının toplamına (bucketGrossSum), sonra net ödemeye bak!
+  if (toplamTutar <= 0 && bucketGrossSum > 0) {
+    toplamTutar = bucketGrossSum;
+  }
   if (toplamTutar <= 0 && paidRawSum > 0) {
     toplamTutar = paidRawSum;
   }
@@ -406,15 +429,11 @@ export function parseTurkishReceiptText(
   if (toplamTutar <= 0 && bottomCandidates.length > 0) {
     toplamTutar = bottomCandidates[bottomCandidates.length - 1];
   }
-  const bucketGrossSum = round2(
-    kdv0Matrah + kdv1Matrah + kdv1Tutar + kdv10Matrah + kdv10Tutar + kdv20Matrah + kdv20Tutar
-  );
-  if (toplamTutar <= 0 && bucketGrossSum > 0) {
-    toplamTutar = bucketGrossSum;
-  }
-  // Çapraz doğrulama: OCR yıldızı rakam sandıysa (örn *3.508 -> 34.598), ödeme tutarını tercih et!
+  // Çapraz doğrulama: OCR yıldızı rakam sandıysa (örn *845 -> 4845 veya *3.508 -> 34.598):
   if (paidRawSum > 0 && toplamTutar > paidRawSum * 4) {
     toplamTutar = paidRawSum;
+  } else if (bucketGrossSum > 0 && toplamTutar > bucketGrossSum * 4) {
+    toplamTutar = bucketGrossSum;
   }
 
   // Türkiye'de en yüksek KDV oranı %20'dir (KDV dahil tutarın en fazla 20/120 = %16.67'si).
