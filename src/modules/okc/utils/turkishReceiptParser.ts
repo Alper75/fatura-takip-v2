@@ -499,15 +499,65 @@ export function parseTurkishReceiptText(
 
   const matrah = toplamTutar > 0 ? round2(Math.max(0, toplamTutar - kdvTutari)) : 0;
 
-  // Oran kovaları boş ama TOPKDV & Matrah varsa efektif orandan kovaya yerleştir
+  // 2 oranlı KDV çözümü (Doğrusal Denklem Sistemi):
+  // M1 + M2 = Matrah ve r1*M1 + r2*M2 = KDV  =>  M2 = (KDV - r1*Matrah) / (r2 - r1)
+  // Örn: Koçtaş %10 + %20 fişinde Matrah=5544.69, KDV=920.85 -> %10: 1880.88 / 188.09, %20: 3663.81 / 732.76 (kuruşuna kadar tam!)
+  const solveTwoRates = (rLow: 0 | 1 | 10, rHigh: 1 | 10 | 20): boolean => {
+    const r1 = rLow / 100;
+    const r2 = rHigh / 100;
+    if (matrah <= 0 || kdvTutari <= 0) return false;
+    const eff = kdvTutari / matrah;
+    if (eff <= r1 + 0.002 || eff >= r2 - 0.002) return false;
+
+    const mHigh = round2((kdvTutari - r1 * matrah) / (r2 - r1));
+    const mLow = round2(matrah - mHigh);
+    if (mHigh <= 0 || mLow <= 0) return false;
+
+    const kHigh = round2(mHigh * r2);
+    const kLow = round2(kdvTutari - kHigh);
+    if (kHigh < 0 || kLow < 0) return false;
+
+    kdv0Matrah = 0; kdv1Matrah = 0; kdv1Tutar = 0;
+    kdv10Matrah = 0; kdv10Tutar = 0; kdv20Matrah = 0; kdv20Tutar = 0;
+
+    if (rLow === 0) { kdv0Matrah = mLow; }
+    else if (rLow === 1) { kdv1Matrah = mLow; kdv1Tutar = kLow; }
+    else if (rLow === 10) { kdv10Matrah = mLow; kdv10Tutar = kLow; }
+
+    if (rHigh === 1) { kdv1Matrah = mHigh; kdv1Tutar = kHigh; }
+    else if (rHigh === 10) { kdv10Matrah = mHigh; kdv10Tutar = kHigh; }
+    else if (rHigh === 20) { kdv20Matrah = mHigh; kdv20Tutar = kHigh; }
+
+    multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
+    return true;
+  };
+
+  // Oran kovaları boş ama TOPKDV & Matrah varsa:
   if (multiKdvSum === 0 && kdv0Matrah === 0 && toplamTutar > 0 && kdvTutari > 0 && matrah > 0) {
+    let solved = false;
+    // 1) Fişte tam 2 farklı oran tespit edildiyse doğrudan o 2 oranla kuruşu kuruşuna çöz
+    if (detectedRates.size === 2) {
+      const sortedRates = Array.from(detectedRates).sort((a, b) => a - b) as [0 | 1 | 10, 1 | 10 | 20];
+      solved = solveTwoRates(sortedRates[0], sortedRates[1]);
+    }
+    // 2) Efektif oran %10 ile %20 arasındaysa (%11.5 - %18.5) -> %10 + %20 karışımıdır, çöz!
     const effRate = (kdvTutari / matrah) * 100;
-    if (effRate <= 3.5) {
-      kdv1Matrah = matrah; kdv1Tutar = kdvTutari;
-    } else if (effRate <= 14.5) {
-      kdv10Matrah = matrah; kdv10Tutar = kdvTutari;
-    } else {
-      kdv20Matrah = matrah; kdv20Tutar = kdvTutari;
+    if (!solved && effRate > 11.2 && effRate < 18.8) {
+      solved = solveTwoRates(10, 20);
+    }
+    // 3) Efektif oran %1 ile %10 arasındaysa (%2.2 - %8.8) -> %1 + %10 karışımıdır, çöz!
+    if (!solved && effRate > 2.2 && effRate < 8.8) {
+      solved = solveTwoRates(1, 10);
+    }
+    // 4) Tek oranlı standart durum (%1, %10 veya %20)
+    if (!solved) {
+      if (effRate <= 3.5) {
+        kdv1Matrah = matrah; kdv1Tutar = kdvTutari;
+      } else if (effRate <= 14.5) {
+        kdv10Matrah = matrah; kdv10Tutar = kdvTutari;
+      } else {
+        kdv20Matrah = matrah; kdv20Tutar = kdvTutari;
+      }
     }
   } else if (multiKdvSum === 0 && kdv0Matrah === 0 && toplamTutar > 0 && kdvTutari === 0) {
     kdv0Matrah = toplamTutar;
