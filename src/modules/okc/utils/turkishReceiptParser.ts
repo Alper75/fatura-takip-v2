@@ -264,6 +264,15 @@ export function parseTurkishReceiptText(
   let kdv20Matrah = 0;
   let kdv20Tutar = 0;
 
+  // ÖKC fişlerinde her ürün satırı KDV DAHİL brüt tutardır.
+  // Önce oran bazında KDV dahil brüt toplamları biriktir (indirimleri düş),
+  // en sonda 1.01 / 1.10 / 1.20'ye tek seferde bölerek kuruş kaymasız Matrah & KDV ayır!
+  let brut0 = 0;
+  let brut1 = 0;
+  let brut10 = 0;
+  let brut20 = 0;
+  let zSummaryHasBuckets = false;
+
   const detectedRates = new Set<0 | 1 | 10 | 20>();
   const bottomCandidates: number[] = [];
 
@@ -271,12 +280,18 @@ export function parseTurkishReceiptText(
     const line = lines[i];
     const u = line.toLocaleUpperCase('tr-TR');
     const lineAmount = extractAmountFromLine(line);
-    const isNegativeDiscount = /\*-\s*\d|[İI]ND[İI]R[İI]M|ISKONTO|KAZANCINIZ/.test(u);
+    const isNegativeDiscount = /\*-\s*\d|-\s*\d+[.,]\d{2}|[İI]ND[İI]R[İI]M|ISKONTO|KAZANCINIZ/.test(u);
 
-    // İndirim satırı (örn: "RI TECH ÜÇLÜ ANH TOP%20 *-89,99")
+    // İndirim satırı (örn: "RI TECH ÜÇLÜ ANH TOP%20 *-89,99") -> kendi KDV oranının brütünden düş!
     if (isNegativeDiscount && lineAmount > 0 && !/KAZANCINIZ/.test(u)) {
       const rate = extractKdvRateFromLine(u, true);
-      if (rate !== null) detectedRates.add(rate);
+      if (rate !== null) {
+        detectedRates.add(rate);
+        if (rate === 0) brut0 = round2(Math.max(0, brut0 - lineAmount));
+        else if (rate === 1) brut1 = round2(Math.max(0, brut1 - lineAmount));
+        else if (rate === 10) brut10 = round2(Math.max(0, brut10 - lineAmount));
+        else if (rate === 20) brut20 = round2(Math.max(0, brut20 - lineAmount));
+      }
       indirimToplam = round2(indirimToplam + lineAmount);
       continue;
     }
@@ -310,7 +325,6 @@ export function parseTurkishReceiptText(
       if (lineAmount > 0) {
         krediKartiTutar = Math.max(krediKartiTutar, lineAmount);
       } else if (i + 1 < lines.length) {
-        // "KREDİ KARTI" bir satırda, "Yapı Kredi *3.508,60" bir sonraki satırda olabilir
         const nextAmt = extractAmountFromLine(lines[i + 1]);
         if (nextAmt > 0) krediKartiTutar = Math.max(krediKartiTutar, nextAmt);
       }
@@ -329,7 +343,7 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Son 6 satırdaki çıplak yıldızlı tutarları kaydet (örn: "*3.508,60" gibi etiketi kopmuş TOPLAM satırları)
+    // Son 6 satırdaki çıplak yıldızlı tutarları kaydet
     if (i >= Math.max(0, lines.length - 6) && lineAmount > 0 && /^\s*[*xX]?\d/.test(line)) {
       bottomCandidates.push(lineAmount);
     }
@@ -341,6 +355,8 @@ export function parseTurkishReceiptText(
       const amounts = extractAmountsFromLine(line);
 
       if (amounts.length >= 2 && /KDV|MATRAH|SATI[ŞS]|TOPLAM/.test(u)) {
+        // Z raporu özet satırı (Matrah + KDV ayrı basılmış)
+        zSummaryHasBuckets = true;
         const sorted = [...amounts].sort((a, b) => a - b);
         const kdvPart = sorted[0];
         const grossOrMatrah = sorted[sorted.length - 1];
@@ -353,48 +369,53 @@ export function parseTurkishReceiptText(
         else if (rate === 20) { kdv20Tutar = round2(kdv20Tutar + kdvPart); kdv20Matrah = round2(kdv20Matrah + matrahPart); }
         else if (rate === 0) { kdv0Matrah = round2(kdv0Matrah + grossOrMatrah); }
       } else if (amounts.length >= 1) {
+        // ÖKC ürün satırı: KDV DAHİL brüt tutarı ilgili oran kovasına ekle
         const grossVal = amounts[amounts.length - 1];
-        if (rate === 0) {
-          kdv0Matrah = round2(kdv0Matrah + grossVal);
-        } else {
-          const mat = round2(grossVal / (1 + rate / 100));
-          const kdv = round2(grossVal - mat);
-          if (rate === 1) { kdv1Matrah = round2(kdv1Matrah + mat); kdv1Tutar = round2(kdv1Tutar + kdv); }
-          else if (rate === 10) { kdv10Matrah = round2(kdv10Matrah + mat); kdv10Tutar = round2(kdv10Tutar + kdv); }
-          else if (rate === 20) { kdv20Matrah = round2(kdv20Matrah + mat); kdv20Tutar = round2(kdv20Tutar + kdv); }
-        }
+        if (rate === 0) brut0 = round2(brut0 + grossVal);
+        else if (rate === 1) brut1 = round2(brut1 + grossVal);
+        else if (rate === 10) brut10 = round2(brut10 + grossVal);
+        else if (rate === 20) brut20 = round2(brut20 + grossVal);
       }
     }
   }
 
+  // KDV dahil oran kovalarından (brut0 / brut1 / brut10 / brut20) 1.01, 1.10, 1.20'ye bölerek Matrah & KDV hesapla
+  const calcBucketsFromGross = (b0: number, b1: number, b10: number, b20: number) => {
+    kdv0Matrah = round2(b0);
+    kdv1Matrah = b1 > 0 ? round2(b1 / 1.01) : 0;
+    kdv1Tutar = b1 > 0 ? round2(b1 - kdv1Matrah) : 0;
+    kdv10Matrah = b10 > 0 ? round2(b10 / 1.10) : 0;
+    kdv10Tutar = b10 > 0 ? round2(b10 - kdv10Matrah) : 0;
+    kdv20Matrah = b20 > 0 ? round2(b20 / 1.20) : 0;
+    kdv20Tutar = b20 > 0 ? round2(b20 - kdv20Matrah) : 0;
+  };
+
+  const brutSum = round2(brut0 + brut1 + brut10 + brut20);
+  if (!zSummaryHasBuckets && brutSum > 0) {
+    calcBucketsFromGross(brut0, brut1, brut10, brut20);
+  }
+
   // TOPLAM tutarı akıllı seçim ve çapraz doğrulama:
-  // 1) Ödeme tutarı (Kredi Kartı + Nakit + Yemek Kartı) okunduysa ve TOPLAM yoksa onu kullan
   const paidRawSum = round2(nakitTutar + krediKartiTutar + yemekKartiTutar);
   if (toplamTutar <= 0 && paidRawSum > 0) {
     toplamTutar = paidRawSum;
   }
-  // 2) Ara Toplam - İndirim varsa kullan
   if (toplamTutar <= 0 && araToplam > 0) {
     toplamTutar = round2(Math.max(0, araToplam - indirimToplam));
   }
-  // 3) Son satırlardaki çıplak "*3.508,60" gibi tutar varsa kullan
   if (toplamTutar <= 0 && bottomCandidates.length > 0) {
     toplamTutar = bottomCandidates[bottomCandidates.length - 1];
   }
-  // 4) Ürün satırları toplamı - indirim
   const bucketGrossSum = round2(
     kdv0Matrah + kdv1Matrah + kdv1Tutar + kdv10Matrah + kdv10Tutar + kdv20Matrah + kdv20Tutar
   );
   if (toplamTutar <= 0 && bucketGrossSum > 0) {
-    toplamTutar = round2(Math.max(0, bucketGrossSum - indirimToplam));
+    toplamTutar = bucketGrossSum;
   }
-  // 5) Çapraz doğrulama: Eğer TOPLAM okundu ama ödeme tutarının 5 katından büyükse (OCR yıldızı rakam sandıysa, örn *3.508 -> 34.598), ödeme tutarını tercih et!
+  // Çapraz doğrulama: OCR yıldızı rakam sandıysa (örn *3.508 -> 34.598), ödeme tutarını tercih et!
   if (paidRawSum > 0 && toplamTutar > paidRawSum * 4) {
     toplamTutar = paidRawSum;
   }
-
-  // Oran kovalarını TOPLAM ve TOPKDV ile tutarlı hale getir
-  let multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
 
   // Türkiye'de en yüksek KDV oranı %20'dir (KDV dahil tutarın en fazla 20/120 = %16.67'si).
   // OCR yıldız/gürültü yüzünden "*584,77" -> "4.684,77" gibi imkansız bir KDV okursa reddet!
@@ -402,31 +423,40 @@ export function parseTurkishReceiptText(
     kdvTutari = 0;
   }
 
-  // Eğer kova toplamı genel toplamdan çok farklıysa (indirim düşüldüyse veya eksik ürün satırı varsa) kovaları sıfırlayıp net toplamdan yeniden dağıt
-  if (toplamTutar > 0 && bucketGrossSum > 0 && Math.abs(bucketGrossSum - toplamTutar) > Math.max(2, toplamTutar * 0.08)) {
-    kdv0Matrah = 0;
-    kdv1Matrah = 0; kdv1Tutar = 0;
-    kdv10Matrah = 0; kdv10Tutar = 0;
-    kdv20Matrah = 0; kdv20Tutar = 0;
-    multiKdvSum = 0;
+  // ÖKC ürün satırlarından (1.01 / 1.10 / 1.20) hesaplanan kovalar TOPLAM ile uyumluysa
+  // doğrudan onları esas al (çoklu oranlı fişlerde TOPKDV bozuk okunsa bile kuruşu kuruşuna doğru verir!)
+  let multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
+  if (toplamTutar > 0 && bucketGrossSum > 0) {
+    const diff = Math.abs(bucketGrossSum - toplamTutar);
+    if (diff <= Math.max(1.0, toplamTutar * 0.03)) {
+      // Kova toplamı fiş toplamıyla uyumlu: oran bazlı 1.01 / 1.10 / 1.20 hesaplamasını kullan!
+      if (multiKdvSum > 0 && multiKdvSum <= round2(toplamTutar * 0.18 + 0.5)) {
+        kdvTutari = multiKdvSum;
+      }
+    } else if (diff > Math.max(2, toplamTutar * 0.08)) {
+      // Bazı ürün satırları kırışıklık yüzünden atlanmış:
+      // Tek oranlı fişse net TOPLAM'ı o orana (1.01 / 1.10 / 1.20) bölerek hesapla!
+      kdv0Matrah = 0;
+      kdv1Matrah = 0; kdv1Tutar = 0;
+      kdv10Matrah = 0; kdv10Tutar = 0;
+      kdv20Matrah = 0; kdv20Tutar = 0;
+      multiKdvSum = 0;
+    }
   }
 
   if (kdvTutari <= 0 && multiKdvSum > 0 && (toplamTutar <= 0 || multiKdvSum <= round2(toplamTutar * 0.18 + 0.5))) {
     kdvTutari = multiKdvSum;
   }
 
-  // Eğer TOPKDV hala 0 ama fişte tek bir KDV oranı tespit edildiyse (örn: tüm satırlar %20), net TOPLAM'dan Matrah + KDV hesapla!
-  if (kdvTutari <= 0 && toplamTutar > 0 && detectedRates.size === 1) {
+  // Tek bir KDV oranı tespit edildiyse ve kova boşsa TOPLAM'ı 1.01 / 1.10 / 1.20'ye bölerek Matrah + KDV üret
+  if (multiKdvSum === 0 && toplamTutar > 0 && detectedRates.size === 1) {
     const singleRate = Array.from(detectedRates)[0];
-    if (singleRate > 0) {
-      const mat = round2(toplamTutar / (1 + singleRate / 100));
-      const kdv = round2(toplamTutar - mat);
-      kdvTutari = kdv;
-      if (singleRate === 1) { kdv1Matrah = mat; kdv1Tutar = kdv; }
-      else if (singleRate === 10) { kdv10Matrah = mat; kdv10Tutar = kdv; }
-      else if (singleRate === 20) { kdv20Matrah = mat; kdv20Tutar = kdv; }
-      multiKdvSum = kdv;
-    }
+    if (singleRate === 0) calcBucketsFromGross(toplamTutar, 0, 0, 0);
+    else if (singleRate === 1) calcBucketsFromGross(0, toplamTutar, 0, 0);
+    else if (singleRate === 10) calcBucketsFromGross(0, 0, toplamTutar, 0);
+    else if (singleRate === 20) calcBucketsFromGross(0, 0, 0, toplamTutar);
+    multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
+    if (kdvTutari <= 0) kdvTutari = multiKdvSum;
   }
 
   const matrah = toplamTutar > 0 ? round2(Math.max(0, toplamTutar - kdvTutari)) : 0;
