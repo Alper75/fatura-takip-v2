@@ -50,11 +50,11 @@ export function parseTrNumber(raw: string): number {
 }
 
 /**
- * Bir satırdaki tüm parasal tutarları çeker (örn: "*3.508,60", "x*1.499,00", "*-89, 99", "*285 00", "*45. 00")
+ * Bir satırdaki tüm parasal tutarları çeker (örn: "*3.508,60", "*3.,508, 60", "*2.,999,00", "*-89, 99", "*285 00")
  */
 function extractAmountsFromLine(line: string): number[] {
-  // Virgülden/noktadan sonra boşluk ("89, 99", "45. 00") veya yıldızlı boşluklu kuruş ("*285 00") normalize et
   const cleaned = line
+    .replace(/(\d)[.,]{2}(\d{3})\b/g, '$1.$2')
     .replace(/(\d)[.,]\s+(\d{2})\b/g, '$1,$2')
     .replace(/([*xX]\d{1,5})\s+(\d{2})(?!\d)/g, '$1,$2');
   const matches = cleaned.match(/[xX*W₺-]?\s*\d{1,3}(?:[.,]\d{3})+[.,]\d{2}|[xX*W₺-]?\s*\d+[.,]\d{2}/g);
@@ -429,7 +429,26 @@ export function parseTurkishReceiptText(
   if (toplamTutar <= 0 && bottomCandidates.length > 0) {
     toplamTutar = bottomCandidates[bottomCandidates.length - 1];
   }
-  // Çapraz doğrulama: OCR yıldızı rakam sandıysa (örn *845 -> 4845 veya *3.508 -> 34.598):
+  // Çapraz doğrulama 1: Tesseract "*6.465,54" -> "46.465,54" veya "*845,00" -> "4845,00" şeklinde
+  // baştaki "*" işaretini "4" rakamı olarak okuyabilir. Başındaki "4" atılınca diğer verilerle tutuyorsa düzelt!
+  const topStr = toplamTutar.toFixed(2);
+  if (topStr.startsWith('4') && toplamTutar >= 400) {
+    const stripped = round2(parseFloat(topStr.slice(1)));
+    if (stripped > 0) {
+      const matchesBucket = bucketGrossSum > 0 && Math.abs(stripped - bucketGrossSum) <= Math.max(50, stripped * 0.35);
+      const matchesKdv =
+        kdvTutari > 0 &&
+        kdvTutari / toplamTutar < 0.04 &&
+        kdvTutari / stripped >= 0.05 &&
+        kdvTutari / stripped <= 0.18;
+      const matchesPaid = paidRawSum > 0 && Math.abs(stripped - paidRawSum) <= Math.max(5, stripped * 0.05);
+      if (matchesBucket || matchesKdv || matchesPaid) {
+        toplamTutar = stripped;
+      }
+    }
+  }
+
+  // Çapraz doğrulama 2: TOPLAM yine de ödeme veya ürün toplamının 4 katından büyükse güvenilir olanı seç
   if (paidRawSum > 0 && toplamTutar > paidRawSum * 4) {
     toplamTutar = paidRawSum;
   } else if (bucketGrossSum > 0 && toplamTutar > bucketGrossSum * 4) {
