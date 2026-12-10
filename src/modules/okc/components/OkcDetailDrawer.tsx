@@ -430,12 +430,43 @@ export function OkcDetailDrawer({ record, open, onClose, onSave }: OkcDetailDraw
 
             {/* Ana Tutarlar */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                   <Calculator className="w-3.5 h-3.5 text-indigo-600" />
                   Tutar & Çoklu KDV Dağılımı
                 </span>
-                <span className="text-[11px] text-slate-500">Oran alanlarını doldurunca toplam otomatik güncellenir</span>
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] text-slate-500 mr-1">Hızlı KDV Oranı:</span>
+                  {([0, 1, 10, 20] as const).map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => {
+                        setForm((prev) => {
+                          if (!prev) return prev;
+                          const tot = round2(prev.toplamTutar || 0);
+                          const mat = rate === 0 ? tot : round2(tot / (1 + rate / 100));
+                          const kdv = round2(tot - mat);
+                          return {
+                            ...prev,
+                            matrah: mat,
+                            kdvTutari: kdv,
+                            kdv0Matrah: rate === 0 ? mat : 0,
+                            kdv1Matrah: rate === 1 ? mat : 0,
+                            kdv1Tutar: rate === 1 ? kdv : 0,
+                            kdv10Matrah: rate === 10 ? mat : 0,
+                            kdv10Tutar: rate === 10 ? kdv : 0,
+                            kdv20Matrah: rate === 20 ? mat : 0,
+                            kdv20Tutar: rate === 20 ? kdv : 0,
+                          };
+                        });
+                      }}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-semibold border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-400 hover:text-indigo-700 transition-colors"
+                    >
+                      %{rate}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3">

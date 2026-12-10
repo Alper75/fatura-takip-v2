@@ -850,9 +850,15 @@ export function OkcZModulePage() {
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         <div className="font-mono text-slate-800">{formatTL(r.kdvTutari)}</div>
                         <div className="flex justify-end gap-1 mt-0.5">
+                          {r.kdv0Matrah > 0 && <span className="text-[10px] px-1 rounded bg-slate-100 text-slate-600">%0</span>}
                           {r.kdv1Tutar > 0 && <span className="text-[10px] px-1 rounded bg-emerald-50 text-emerald-700">%1</span>}
                           {r.kdv10Tutar > 0 && <span className="text-[10px] px-1 rounded bg-blue-50 text-blue-700">%10</span>}
                           {r.kdv20Tutar > 0 && <span className="text-[10px] px-1 rounded bg-purple-50 text-purple-700">%20</span>}
+                          {r.kdv0Matrah === 0 && r.kdv1Tutar === 0 && r.kdv10Tutar === 0 && r.kdv20Tutar === 0 && r.kdvTutari > 0 && r.matrah > 0 && (
+                            <span className="text-[10px] px-1 rounded bg-amber-50 text-amber-700">
+                              ~%{Math.round((r.kdvTutari / r.matrah) * 100)}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">

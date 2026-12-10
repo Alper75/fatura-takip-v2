@@ -1,4 +1,4 @@
-import { createWorker, type Worker } from 'tesseract.js';
+import { createWorker, PSM, type Worker } from 'tesseract.js';
 
 let sharedWorker: Worker | null = null;
 let workerInitPromise: Promise<Worker> | null = null;
@@ -22,6 +22,14 @@ async function getOrCreateWorker(): Promise<Worker> {
         activeProgressCb(pct, label);
       },
     });
+
+    // Termal fiş ve Z raporları tek sütunlu dikey belgelerdir;
+    // SINGLE_COLUMN modu satır ve sağdaki tutar hizasını çok daha yüksek doğrulukla okur.
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
+      preserve_interword_spaces: '1',
+    });
+
     sharedWorker = worker;
     return worker;
   })();

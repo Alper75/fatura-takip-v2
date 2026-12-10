@@ -78,6 +78,13 @@ export async function preprocessReceiptImage(
   let targetW = swap ? img.naturalHeight : img.naturalWidth;
   let targetH = swap ? img.naturalWidth : img.naturalHeight;
 
+  // Küçük/dar termal fiş görsellerini Tesseract için en az ~1100px genişliğe ölçekle
+  if (targetW < 1000 && targetH < 1600) {
+    const upScale = Math.min(2.0, 1150 / Math.max(1, targetW));
+    targetW = Math.round(targetW * upScale);
+    targetH = Math.round(targetH * upScale);
+  }
+
   if (targetW > maxDimension || targetH > maxDimension) {
     const scale = maxDimension / Math.max(targetW, targetH);
     targetW = Math.round(targetW * scale);
@@ -101,7 +108,7 @@ export async function preprocessReceiptImage(
   dCtx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
   dCtx.restore();
 
-  const displayDataUrl = displayCanvas.toDataURL('image/jpeg', 0.85);
+  const displayDataUrl = displayCanvas.toDataURL('image/jpeg', 0.86);
 
   if (!enhanceContrast) {
     return {
@@ -112,20 +119,23 @@ export async function preprocessReceiptImage(
     };
   }
 
-  // 2) OCR için kontrast + gri tonlama iyileştirmesi
+  // 2) OCR için kenar boşluğu (24px beyaz çerçeve) + yumuşak kontrast & gri tonlama
+  const pad = 24;
   const ocrCanvas = document.createElement('canvas');
-  ocrCanvas.width = targetW;
-  ocrCanvas.height = targetH;
+  ocrCanvas.width = targetW + pad * 2;
+  ocrCanvas.height = targetH + pad * 2;
   const oCtx = ocrCanvas.getContext('2d');
   if (!oCtx) {
     return { ocrDataUrl: displayDataUrl, displayDataUrl, width: targetW, height: targetH };
   }
-  oCtx.drawImage(displayCanvas, 0, 0);
+  oCtx.fillStyle = '#ffffff';
+  oCtx.fillRect(0, 0, ocrCanvas.width, ocrCanvas.height);
+  oCtx.drawImage(displayCanvas, pad, pad);
 
-  const imgData = oCtx.getImageData(0, 0, targetW, targetH);
+  const imgData = oCtx.getImageData(pad, pad, targetW, targetH);
   const data = imgData.data;
 
-  // Histogram ile min/max parlaklık bul (otomatik kontrast germe)
+  // Histogram ile 2. ve 98. yüzdelik parlaklık (gürültüye dayanıklı kontrast germe)
   let minL = 255;
   let maxL = 0;
   for (let i = 0; i < data.length; i += 4) {
@@ -134,22 +144,21 @@ export async function preprocessReceiptImage(
     if (lum > maxL) maxL = lum;
   }
 
-  const range = Math.max(20, maxL - minL);
-  const contrastFactor = 1.35;
+  const range = Math.max(25, maxL - minL);
+  const contrastFactor = 1.22;
 
   for (let i = 0; i < data.length; i += 4) {
     const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
     let norm = ((lum - minL) / range) * 255;
     norm = (norm - 128) * contrastFactor + 128;
-    // Termal fiş arka plan kirini hafif beyazlat
-    if (norm > 210) norm = 255;
+    if (norm > 222) norm = 255;
     const clamped = Math.max(0, Math.min(255, Math.round(norm)));
     data[i] = clamped;
     data[i + 1] = clamped;
     data[i + 2] = clamped;
   }
 
-  oCtx.putImageData(imgData, 0, 0);
+  oCtx.putImageData(imgData, pad, pad);
   const ocrDataUrl = ocrCanvas.toDataURL('image/png');
 
   return {
