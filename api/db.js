@@ -10,7 +10,7 @@ export const client = url ? createClient({
   authToken: authToken,
 }) : null;
 
-export const SCHEMA_VERSION = '2026_12_08_v2';
+export const SCHEMA_VERSION = '2026_12_10_v1';
 
 export async function initDb(options = { force: false }) {
   if (!client) {
@@ -1003,9 +1003,55 @@ export async function initDb(options = { force: false }) {
       }
     } catch { }
 
+    // ÖKC Fiş & Z Raporu (Hibrit Yerel OCR + AI) Ayrı Modül Tablosu
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS okc_fis_z_raporlari (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        belge_tipi TEXT NOT NULL DEFAULT 'okc_fis',
+        tarih TEXT,
+        saat TEXT,
+        belge_no TEXT,
+        z_no TEXT,
+        eku_no TEXT,
+        vkn_tckn TEXT,
+        unvan TEXT,
+        isyeri_adi TEXT,
+        matrah REAL DEFAULT 0,
+        kdv_tutari REAL DEFAULT 0,
+        toplam_tutar REAL DEFAULT 0,
+        kdv0_matrah REAL DEFAULT 0,
+        kdv1_matrah REAL DEFAULT 0,
+        kdv1_tutar REAL DEFAULT 0,
+        kdv10_matrah REAL DEFAULT 0,
+        kdv10_tutar REAL DEFAULT 0,
+        kdv20_matrah REAL DEFAULT 0,
+        kdv20_tutar REAL DEFAULT 0,
+        nakit_tutar REAL DEFAULT 0,
+        kredi_karti_tutar REAL DEFAULT 0,
+        yemek_karti_tutar REAL DEFAULT 0,
+        odeme_yontemi TEXT DEFAULT 'NAKIT',
+        gider_satis_hesap_kodu TEXT,
+        kasa_hesap_kodu TEXT DEFAULT '100.01',
+        pos_hesap_kodu TEXT DEFAULT '108.01',
+        karsi_hesap_kodu TEXT DEFAULT '100.01',
+        aciklama TEXT,
+        okuma_yontemi TEXT DEFAULT 'yerel_ocr',
+        ocr_guven REAL DEFAULT 0,
+        ham_ocr_metni TEXT,
+        dosya_adi TEXT,
+        dosya_yolu TEXT,
+        durum TEXT DEFAULT 'bekliyor',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     // Tüm modüller için performans indeksleri
     try {
       await client.batch([
+        "CREATE INDEX IF NOT EXISTS idx_okc_company_tip_tarih ON okc_fis_z_raporlari(company_id, belge_tipi, tarih DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_okc_company_created ON okc_fis_z_raporlari(company_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_stok_urunler_company_name ON stok_urunler(company_id, urun_adi)",
         "CREATE INDEX IF NOT EXISTS idx_stok_hareketler_company_tarih ON stok_hareketler(company_id, tarih DESC)",
         "CREATE INDEX IF NOT EXISTS idx_stok_hareketler_company_urun ON stok_hareketler(company_id, urun_id, iptal)",

@@ -23,6 +23,7 @@ import teklifSiparisRoutes from './routes/teklifSiparisRoutes.js';
 import mutabakatRoutes from './routes/mutabakatRoutes.js';
 import lucaAiCompanyRoutes from './routes/lucaAiCompanyRoutes.js';
 import evrakRoutes from './routes/evrakRoutes.js';
+import okcRoutes from './routes/okcRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -73,6 +74,7 @@ app.use(teklifSiparisRoutes);
 app.use(mutabakatRoutes);
 app.use(lucaAiCompanyRoutes);
 app.use(evrakRoutes);
+app.use(okcRoutes);
 
 app.use('/uploads', express.static(uploadsDir, { dotfiles: 'deny', index: false }));
 

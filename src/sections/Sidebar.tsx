@@ -23,7 +23,8 @@ import {
   BrainCircuit,
   Scale,
   TrendingUp,
-  UserCheck
+  UserCheck,
+  ScanText
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { cn } from '@/lib/utils';
@@ -226,6 +227,14 @@ export function Sidebar({ onItemClick }: SidebarProps) {
           icon: FileText,
           onClick: () => setCurrentView('evrak-havuzu'),
           view: 'evrak-havuzu',
+          permission: 'alisFaturalari'
+        },
+        {
+          id: 'okc-z-raporu',
+          label: 'ÖKC Fiş & Z Raporu (Hibrit OCR)',
+          icon: ScanText,
+          onClick: () => setCurrentView('okc-z-raporu'),
+          view: 'okc-z-raporu',
           permission: 'alisFaturalari'
         },
         {

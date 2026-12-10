@@ -606,16 +606,16 @@ export interface Siparis {
 }
 
 // ==================== VIEW TYPES ====================
-export type ViewType = 
-  | 'dashboard' 
-  | 'cari-liste' 
-  | 'satis-liste' 
-  | 'alis-liste' 
-  | 'cek-senet-liste' 
-  | 'banka-liste' 
-  | 'vergi-raporu' 
-  | 'ayarlar' 
-  | 'banka-ekstre-liste' 
+export type ViewType =
+  | 'dashboard'
+  | 'cari-liste'
+  | 'satis-liste'
+  | 'alis-liste'
+  | 'cek-senet-liste'
+  | 'banka-liste'
+  | 'vergi-raporu'
+  | 'ayarlar'
+  | 'banka-ekstre-liste'
   | 'kesilecek-fatura-liste'
   | 'fatura-aktarim'
   | 'personel-liste'
@@ -643,6 +643,7 @@ export type ViewType =
   | 'nakit-akisi'
   | 'finans-raporlari'
   | 'evrak-havuzu'
+  | 'okc-z-raporu'
   | 'kullanici-yonetimi'
   | 'dijital-vergi-dairesi';
 
@@ -721,7 +722,7 @@ export interface Mutabakat {
   karsiMuavinPath?: string;
   aiAnalizSonucu?: string;
   olusturmaTarihi: string;
-  
+
   // Joins (UI representation)
   cariUnvan?: string;
   cariVkn?: string;
