@@ -1,4 +1,9 @@
 import type { OkcBelgeTipi, OkcOdemeYontemi, OkcRecord } from '../types';
+import {
+  extractAndValidateVknTckn,
+  parseTurkishWrittenAmount,
+  validateReceiptMath,
+} from './turkishValidator';
 
 const round2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
 
@@ -178,6 +183,9 @@ export interface ParsedReceiptDraft extends Partial<OkcRecord> {
   ocrGuven: number;
   structuredScore: number;
   warnings: string[];
+  isSuspect: boolean;
+  suspectReasons: string[];
+  vknValid: boolean;
 }
 
 const BANK_POS_RX = /K\.?\s*KART|KRED[İI]\s*KART|BANKA\s*KART|POS\s*T[O0]PLAM|VISA|MASTERCARD|TEMASSIZ|ORTAK\s*POS|YAPI\s*KRED[İI]|GARANT[İI]|AKBANK|[İI][ŞS]\s*BANK|Z[İI]RAAT|HALKBANK|VAKIFBANK|QNB|F[İI]NANSBANK|DEN[İI]ZBANK|\bTEB\b|ENPARA|WORLD|BONUS|MAXIMUM|AXESS|PARAF/;
@@ -215,18 +223,10 @@ export function parseTurkishReceiptText(
   const saatMatch = rawText.match(/(?:SAAT\s*[:.]?\s*)?([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?/i);
   const saat = saatMatch ? `${saatMatch[1].padStart(2, '0')}:${saatMatch[2]}` : '';
 
-  // 2) VKN / TCKN (11111111111 gibi müşteri genel TCKN'sini atla!)
-  let vknTckn = '';
-  const vknLine = lines.find((l) => /V\.?\s*K\.?\s*N|V\.?\s*D\.?|VERG[İI]\s*NO|M[ÜU]KELLEF/i.test(l) && !/M[ÜU][ŞS]TER[İI]/i.test(l));
-  if (vknLine) {
-    const m = vknLine.match(/\b(\d{10,11})\b/);
-    if (m && !/^1{10,11}$/.test(m[1])) vknTckn = m[1];
-  }
-  if (!vknTckn) {
-    const allDigits = rawText.match(/\b(\d{10,11})\b/g) || [];
-    const valid = allDigits.find((d) => !/^1{10,11}$/.test(d) && !/^0{10,11}$/.test(d));
-    if (valid) vknTckn = valid;
-  }
+  // 2) VKN / TCKN (Resmi Türkiye VKN/TCKN sağlama algoritması + tek hane OCR tamiri)
+  const vknCheck = extractAndValidateVknTckn(rawText);
+  const vknTckn = vknCheck.vknTckn;
+  const writtenAmount = parseTurkishWrittenAmount(rawText);
 
   // 3) Fiş No / Z No / EKÜ No
   let belgeNo = '';
@@ -410,49 +410,97 @@ export function parseTurkishReceiptText(
     nakitTutar = round2(nakitTutar - paraUstuTutar);
   }
 
-  // TOPLAM tutarı akıllı seçim ve çapraz doğrulama:
+  // TOPLAM tutarı 6 sinyalli konsensüs oylaması (softviser/fis-ocr deterministik yaklaşımı):
+  // Sinyaller: [1] TOPLAM satırı, [2] Yazıyla Tutar ("ÜçBinBeşYüzSekiz TL..."),
+  // [3] Net Ödeme (Nakit - Para Üstü / Kredi Kartı), [4] Ara Toplam - İndirim,
+  // [5] KDV Oranlı Ürün Satırları Toplamı, [6] Alt satır yıldızlı tutar
   const bucketGrossSum = round2(
     kdv0Matrah + kdv1Matrah + kdv1Tutar + kdv10Matrah + kdv10Tutar + kdv20Matrah + kdv20Tutar
   );
   const paidRawSum = round2(nakitTutar + krediKartiTutar + yemekKartiTutar);
+  const araNet = araToplam > 0 ? round2(Math.max(0, araToplam - indirimToplam)) : 0;
 
-  // Eğer TOPLAM okunmadıysa: önce KDV oranlı ürün satırlarının toplamına (bucketGrossSum), sonra net ödemeye bak!
-  if (toplamTutar <= 0 && bucketGrossSum > 0) {
-    toplamTutar = bucketGrossSum;
-  }
-  if (toplamTutar <= 0 && paidRawSum > 0) {
-    toplamTutar = paidRawSum;
-  }
-  if (toplamTutar <= 0 && araToplam > 0) {
-    toplamTutar = round2(Math.max(0, araToplam - indirimToplam));
-  }
-  if (toplamTutar <= 0 && bottomCandidates.length > 0) {
-    toplamTutar = bottomCandidates[bottomCandidates.length - 1];
-  }
-  // Çapraz doğrulama 1: Tesseract "*6.465,54" -> "46.465,54" veya "*845,00" -> "4845,00" şeklinde
-  // baştaki "*" işaretini "4" rakamı olarak okuyabilir. Başındaki "4" atılınca diğer verilerle tutuyorsa düzelt!
+  // Baştaki "* -> 4" OCR hatasını düzeltmiş aday (örn: 46.465,54 -> 6.465,54, 4845,68 -> 845,68)
   const topStr = toplamTutar.toFixed(2);
-  if (topStr.startsWith('4') && toplamTutar >= 400) {
-    const stripped = round2(parseFloat(topStr.slice(1)));
-    if (stripped > 0) {
-      const matchesBucket = bucketGrossSum > 0 && Math.abs(stripped - bucketGrossSum) <= Math.max(50, stripped * 0.35);
-      const matchesKdv =
-        kdvTutari > 0 &&
-        kdvTutari / toplamTutar < 0.04 &&
-        kdvTutari / stripped >= 0.05 &&
-        kdvTutari / stripped <= 0.18;
-      const matchesPaid = paidRawSum > 0 && Math.abs(stripped - paidRawSum) <= Math.max(5, stripped * 0.05);
-      if (matchesBucket || matchesKdv || matchesPaid) {
-        toplamTutar = stripped;
+  const strippedTop =
+    topStr.startsWith('4') && toplamTutar >= 400 ? round2(parseFloat(topStr.slice(1))) : 0;
+
+  const signalPool: Array<{ name: string; val: number; weight: number }> = [];
+  if (writtenAmount > 0) signalPool.push({ name: 'yazı', val: writtenAmount, weight: 3 });
+  if (toplamTutar > 0) signalPool.push({ name: 'toplam', val: toplamTutar, weight: 2.5 });
+  if (strippedTop > 0) signalPool.push({ name: 'toplam_strip4', val: strippedTop, weight: 1.5 });
+  if (paidRawSum > 0) signalPool.push({ name: 'odeme', val: paidRawSum, weight: 2.2 });
+  if (araNet > 0) signalPool.push({ name: 'ara_net', val: araNet, weight: 2.0 });
+  if (bucketGrossSum > 0) signalPool.push({ name: 'satir', val: bucketGrossSum, weight: 2.0 });
+  if (bottomCandidates.length > 0) {
+    signalPool.push({ name: 'alt', val: bottomCandidates[bottomCandidates.length - 1], weight: 1.0 });
+  }
+
+  // En az 2 bağımsız sinyal ±0.50 TL içinde uzlaşıyorsa en yüksek ağırlıklı uzlaşıyı seç!
+  let consensusTotal = 0;
+  let bestScore = 0;
+  for (const s of signalPool) {
+    let score = s.weight;
+    let supporters = 1;
+    for (const other of signalPool) {
+      if (other.name === s.name) continue;
+      // toplam ve toplam_strip4 aynı satırdan geldiği için birbirini desteklemesin
+      if (
+        (s.name === 'toplam' && other.name === 'toplam_strip4') ||
+        (s.name === 'toplam_strip4' && other.name === 'toplam')
+      ) {
+        continue;
       }
+      if (Math.abs(s.val - other.val) <= 0.55) {
+        score += other.weight;
+        supporters++;
+      }
+    }
+    // KDV oranı mantıksal uyumu bonus (+1.5 puan)
+    if (kdvTutari > 0 && s.val > 0) {
+      const kdvRatio = kdvTutari / s.val;
+      if (kdvRatio >= 0.008 && kdvRatio <= 0.175) {
+        score += 1.5;
+      }
+    }
+    if (supporters >= 2 && score > bestScore) {
+      bestScore = score;
+      consensusTotal = s.val;
     }
   }
 
-  // Çapraz doğrulama 2: TOPLAM yine de ödeme veya ürün toplamının 4 katından büyükse güvenilir olanı seç
-  if (paidRawSum > 0 && toplamTutar > paidRawSum * 4) {
-    toplamTutar = paidRawSum;
-  } else if (bucketGrossSum > 0 && toplamTutar > bucketGrossSum * 4) {
-    toplamTutar = bucketGrossSum;
+  if (consensusTotal > 0) {
+    toplamTutar = consensusTotal;
+  } else {
+    // Uzlaşı yoksa öncelik sırası + tekil çapraz doğrulama
+    if (writtenAmount > 0 && (toplamTutar <= 0 || Math.abs(writtenAmount - toplamTutar) > toplamTutar * 0.3)) {
+      toplamTutar = writtenAmount;
+    }
+    if (toplamTutar <= 0 && bucketGrossSum > 0) toplamTutar = bucketGrossSum;
+    if (toplamTutar <= 0 && paidRawSum > 0) toplamTutar = paidRawSum;
+    if (toplamTutar <= 0 && araNet > 0) toplamTutar = araNet;
+    if (toplamTutar <= 0 && bottomCandidates.length > 0) {
+      toplamTutar = bottomCandidates[bottomCandidates.length - 1];
+    }
+
+    if (strippedTop > 0 && toplamTutar === parseFloat(topStr)) {
+      const matchesBucket = bucketGrossSum > 0 && Math.abs(strippedTop - bucketGrossSum) <= Math.max(50, strippedTop * 0.35);
+      const matchesKdv =
+        kdvTutari > 0 &&
+        kdvTutari / toplamTutar < 0.04 &&
+        kdvTutari / strippedTop >= 0.05 &&
+        kdvTutari / strippedTop <= 0.18;
+      const matchesPaid = paidRawSum > 0 && Math.abs(strippedTop - paidRawSum) <= Math.max(5, strippedTop * 0.05);
+      if (matchesBucket || matchesKdv || matchesPaid) {
+        toplamTutar = strippedTop;
+      }
+    }
+
+    if (paidRawSum > 0 && toplamTutar > paidRawSum * 4) {
+      toplamTutar = paidRawSum;
+    } else if (bucketGrossSum > 0 && toplamTutar > bucketGrossSum * 4) {
+      toplamTutar = bucketGrossSum;
+    }
   }
 
   // Türkiye'de en yüksek KDV oranı %20'dir (KDV dahil tutarın en fazla 20/120 = %16.67'si).
@@ -586,14 +634,36 @@ export function parseTurkishReceiptText(
     else odemeYontemi = 'NAKIT';
   }
 
+  // Deterministik doğrulama raporu (softviser/fis-ocr _suspect yaklaşımı)
+  const validation = validateReceiptMath(
+    {
+      belgeTipi,
+      vknTckn,
+      matrah,
+      kdvTutari,
+      toplamTutar,
+      nakitTutar,
+      krediKartiTutar,
+      yemekKartiTutar,
+    },
+    {
+      writtenAmount,
+      paidAmount: paidRawSum > 0 ? paidRawSum : undefined,
+      bucketSum: bucketGrossSum > 0 ? bucketGrossSum : undefined,
+    }
+  );
+
   // Yapısal Kalite & Güven Skoru
-  const warnings: string[] = [];
+  const warnings: string[] = [...validation.suspectReasons];
   let structural = 0;
-  if (hasRealDate) structural += 20; else warnings.push('Tarih bulunamadı');
-  if (toplamTutar > 0) structural += 30; else warnings.push('Toplam tutar okunamadı');
-  if (kdvTutari > 0 || detectedRates.size > 0) structural += 25; else warnings.push('KDV oranı/tutarı okunamadı');
-  if (belgeNo || zNo) structural += 12; else warnings.push('Fiş/Z No okunamadı');
-  if (unvan || vknTckn) structural += 13; else warnings.push('İşyeri/VKN okunamadı');
+  if (hasRealDate) structural += 18; else warnings.push('Tarih bulunamadı');
+  if (toplamTutar > 0) structural += 30;
+  if (kdvTutari > 0 || detectedRates.size > 0) structural += 24; else warnings.push('KDV oranı/tutarı okunamadı');
+  if (belgeNo || zNo) structural += 10;
+  if (unvan) structural += 8;
+  if (vknCheck.valid) structural += 10;
+  if (consensusTotal > 0) structural = Math.min(100, structural + 6);
+  if (validation.isSuspect) structural = Math.max(20, structural - 15);
 
   const combinedConfidence = Math.round(tesseractConfidence * 0.35 + structural * 0.65);
 
@@ -638,5 +708,8 @@ export function parseTurkishReceiptText(
     dosyaAdi: options?.fileName || '',
     durum: 'bekliyor',
     warnings,
+    isSuspect: validation.isSuspect,
+    suspectReasons: validation.suspectReasons,
+    vknValid: validation.vknValid,
   };
 }

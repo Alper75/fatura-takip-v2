@@ -7,6 +7,7 @@ if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.wor
 export interface PreprocessOptions {
   rotation?: 0 | 90 | 180 | 270;
   enhanceContrast?: boolean;
+  mode?: 'adaptive' | 'softGray';
   maxDimension?: number;
 }
 
@@ -195,6 +196,130 @@ function applyAdaptiveDocumentClean(
 }
 
 /**
+ * Soluk/silik termal fişler (örn: Starbucks) için 2. geçiş yumuşak gri tonlama:
+ * Hiçbir silik mürekkebi silmeden sadece hafif kontrast artışı yapar.
+ */
+function applySoftGrayClean(
+  ctx: CanvasRenderingContext2D,
+  pad: number,
+  w: number,
+  h: number
+) {
+  const imgData = ctx.getImageData(pad, pad, w, h);
+  const data = imgData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    const norm = Math.max(0, Math.min(255, Math.round((lum - 128) * 1.18 + 128)));
+    data[i] = norm;
+    data[i + 1] = norm;
+    data[i + 2] = norm;
+    data[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, pad, pad);
+}
+
+/**
+ * Tek bir fotoğrafta masaya yan yana konmuş 2-4 fişi otomatik tespit edip ayrı görsellere böler
+ * (softviser/fis-ocr _multi yaklaşımı). Tek fiş varsa doğrudan [sourceDataUrl] döner.
+ */
+export async function splitMultiReceipts(sourceDataUrl: string): Promise<string[]> {
+  try {
+    const img = await loadImage(sourceDataUrl);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w < 600 || h < 400) return [sourceDataUrl];
+
+    // Hızlı analiz için max 800px kopya üzerinde dikey projeksiyon hesapla
+    const scale = Math.min(1, 800 / Math.max(w, h));
+    const sw = Math.round(w * scale);
+    const sh = Math.round(h * scale);
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext('2d');
+    if (!ctx) return [sourceDataUrl];
+    ctx.drawImage(img, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+
+    // Her X sütunundaki beyaz/nötr kağıt piksel oranı
+    const colPaperRatio = new Float32Array(sw);
+    for (let x = 0; x < sw; x++) {
+      let hits = 0;
+      for (let y = 0; y < sh; y += 2) {
+        const idx = (y * sw + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (lum >= 145 && sat <= 48) hits++;
+      }
+      colPaperRatio[x] = hits / (sh / 2);
+    }
+
+    // Ardışık kağıt segmentlerini bul (kağıt oranı >= %22 olan bloklar, aralarında >= %3 genişliğinde karanlık boşluk)
+    const segments: Array<{ start: number; end: number }> = [];
+    let inPaper = false;
+    let segStart = 0;
+    const minSegW = Math.round(sw * 0.14);
+    const minGapW = Math.max(8, Math.round(sw * 0.025));
+
+    for (let x = 0; x < sw; x++) {
+      const isPaper = colPaperRatio[x] >= 0.22;
+      if (isPaper && !inPaper) {
+        inPaper = true;
+        segStart = x;
+      } else if (!isPaper && inPaper) {
+        inPaper = false;
+        if (x - segStart >= minSegW) {
+          segments.push({ start: segStart, end: x - 1 });
+        }
+      }
+    }
+    if (inPaper && sw - segStart >= minSegW) {
+      segments.push({ start: segStart, end: sw - 1 });
+    }
+
+    // Küçük boşluklarla ayrılmış aynı fiş parçalarını birleştir
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const seg of segments) {
+      const prev = merged[merged.length - 1];
+      if (prev && seg.start - prev.end < minGapW) {
+        prev.end = seg.end;
+      } else {
+        merged.push({ ...seg });
+      }
+    }
+
+    if (merged.length < 2 || merged.length > 5) {
+      return [sourceDataUrl];
+    }
+
+    // Her fiş segmentini orijinal çözünürlükten kırp
+    const outputs: string[] = [];
+    for (const seg of merged) {
+      const padPx = Math.round(w * 0.015);
+      const x1 = Math.max(0, Math.round(seg.start / scale) - padPx);
+      const x2 = Math.min(w, Math.round(seg.end / scale) + padPx);
+      const cw = x2 - x1;
+      if (cw < 180) continue;
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = cw;
+      outCanvas.height = h;
+      const oCtx = outCanvas.getContext('2d');
+      if (!oCtx) continue;
+      oCtx.drawImage(img, x1, 0, cw, h, 0, 0, cw, h);
+      outputs.push(outCanvas.toDataURL('image/jpeg', 0.9));
+    }
+
+    return outputs.length >= 2 ? outputs : [sourceDataUrl];
+  } catch {
+    return [sourceDataUrl];
+  }
+}
+
+/**
  * Termal fiş ve Z raporları için tarayıcı içi ön işleme:
  * - Döndürme (0/90/180/270)
  * - Masa/arka planı otomatik kırpma (kağıt tespiti)
@@ -208,6 +333,7 @@ export async function preprocessReceiptImage(
   const {
     rotation = 0,
     enhanceContrast = true,
+    mode = 'adaptive',
     maxDimension = 2000,
   } = options;
 
@@ -272,7 +398,11 @@ export async function preprocessReceiptImage(
   oCtx.drawImage(rotCanvas, srcX, srcY, srcW, srcH, pad, pad, ocrW, ocrH);
 
   if (enhanceContrast) {
-    applyAdaptiveDocumentClean(oCtx, pad, ocrW, ocrH);
+    if (mode === 'softGray') {
+      applySoftGrayClean(oCtx, pad, ocrW, ocrH);
+    } else {
+      applyAdaptiveDocumentClean(oCtx, pad, ocrW, ocrH);
+    }
   }
 
   const ocrDataUrl = ocrCanvas.toDataURL('image/png');

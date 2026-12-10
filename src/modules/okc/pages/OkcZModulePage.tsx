@@ -27,9 +27,10 @@ import { Card } from '@/components/ui/card';
 import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
 import type { OkcBelgeTipi, OkcOcrProgress, OkcRecord } from '../types';
-import { fileToDataUrl, preprocessReceiptImage } from '../utils/imagePreprocess';
+import { fileToDataUrl, preprocessReceiptImage, splitMultiReceipts } from '../utils/imagePreprocess';
 import { runLocalOcr } from '../utils/localOcrEngine';
 import { parseTurkishReceiptText } from '../utils/turkishReceiptParser';
+import { isValidVknOrTckn, validateReceiptMath } from '../utils/turkishValidator';
 import { analyzeReceiptWithHybridAi } from '../utils/hybridAiFallback';
 import {
   buildBatchOkcYevmiye,
@@ -43,6 +44,39 @@ const round2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
 const formatTL = (v: number) =>
   new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v) || 0) + ' ₺';
 
+const VKN_MEMORY_KEY = 'okc_vkn_account_memory_v1';
+interface VknAccountMemory {
+  giderSatisHesapKodu?: string;
+  karsiHesapKodu?: string;
+  kasaHesapKodu?: string;
+  posHesapKodu?: string;
+  unvan?: string;
+}
+
+function loadVknMemory(): Record<string, VknAccountMemory> {
+  try {
+    return JSON.parse(localStorage.getItem(VKN_MEMORY_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveVknMemory(rec: OkcRecord) {
+  const vkn = String(rec.vknTckn || '').replace(/\D/g, '');
+  if (!vkn || vkn.length < 10) return;
+  try {
+    const map = loadVknMemory();
+    map[vkn] = {
+      giderSatisHesapKodu: rec.giderSatisHesapKodu,
+      karsiHesapKodu: rec.karsiHesapKodu,
+      kasaHesapKodu: rec.kasaHesapKodu,
+      posHesapKodu: rec.posHesapKodu,
+      unvan: rec.unvan,
+    };
+    localStorage.setItem(VKN_MEMORY_KEY, JSON.stringify(map));
+  } catch {}
+}
+
 export function OkcZModulePage() {
   const [records, setRecords] = useState<OkcRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -53,6 +87,7 @@ export function OkcZModulePage() {
   const [autoAiFallback, setAutoAiFallback] = useState<boolean>(false);
   const [aiThreshold, setAiThreshold] = useState<number>(70);
   const [enhanceContrast, setEnhanceContrast] = useState<boolean>(true);
+  const [autoSplitMulti, setAutoSplitMulti] = useState<boolean>(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState<OkcOcrProgress | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -87,6 +122,33 @@ export function OkcZModulePage() {
   useEffect(() => {
     fetchRecords();
   }, []);
+
+  // Ctrl + V ile panodan doğrudan fiş fotoğrafı yapıştırma (softviser/fis-ocr UX)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (editingRecord || isProcessing) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const pastedFiles: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) {
+            const named = new File([f], `pano-fis-${Date.now()}-${i + 1}.png`, { type: f.type });
+            pastedFiles.push(named);
+          }
+        }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        toast.info(`Panodan ${pastedFiles.length} görsel algılandı, yerel OCR başlatılıyor...`);
+        processFiles(pastedFiles);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [editingRecord, isProcessing, autoAiFallback, aiThreshold, enhanceContrast, autoSplitMulti, uploadHint, activeTab]);
 
   // Filtered list
   const filteredRecords = useMemo(() => {
@@ -147,6 +209,15 @@ export function OkcZModulePage() {
     setIsProcessing(true);
     let successCount = 0;
     let aiUsedCount = 0;
+    let duplicateCount = 0;
+    const vknMemory = loadVknMemory();
+
+    // Mevcut kayıtların parmak izleri (mükerrer fiş kontrolü için)
+    const existingFingerprints = new Set(
+      records
+        .filter((r) => r.toplamTutar > 0 && r.tarih)
+        .map((r) => `${r.tarih}|${r.vknTckn || ''}|${r.belgeNo || r.zNo || ''}|${r.toplamTutar.toFixed(2)}`)
+    );
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -154,98 +225,158 @@ export function OkcZModulePage() {
         setProgress({
           fileName: `${file.name} (${i + 1}/${files.length})`,
           stage: 'hazirlaniyor',
-          percent: 10,
-          message: 'Görsel ön işleniyor...',
+          percent: 8,
+          message: 'Görsel yükleniyor ve çoklu fiş kontrolü yapılıyor...',
         });
 
         const rawDataUrl = await fileToDataUrl(file);
-        const pre = await preprocessReceiptImage(rawDataUrl, {
-          rotation: 0,
-          enhanceContrast,
-          maxDimension: 1800,
-        });
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const subImages = autoSplitMulti && !isPdf ? await splitMultiReceipts(rawDataUrl) : [rawDataUrl];
 
-        setProgress({
-          fileName: `${file.name} (${i + 1}/${files.length})`,
-          stage: 'yerel_ocr',
-          percent: 25,
-          message: 'Tarayıcı içi yerel Türkçe OCR çalışıyor (0 maliyet)...',
-        });
-
-        const ocr = await runLocalOcr(pre.ocrDataUrl, (pct, statusText) => {
-          setProgress({
-            fileName: `${file.name} (${i + 1}/${files.length})`,
-            stage: 'yerel_ocr',
-            percent: Math.max(25, Math.min(82, 25 + Math.round(pct * 0.55))),
-            message: statusText,
-          });
-        });
-
-        setProgress({
-          fileName: `${file.name} (${i + 1}/${files.length})`,
-          stage: 'ayristiriliyor',
-          percent: 85,
-          message: 'Türkçe fiş / Z raporu alanları ayrıştırılıyor...',
-        });
-
-        const forcedType: OkcBelgeTipi | undefined =
-          uploadHint !== 'auto'
-            ? uploadHint
-            : activeTab === 'z_raporu'
-            ? 'z_raporu'
-            : undefined;
-
-        let draft = parseTurkishReceiptText(ocr.text, ocr.confidence, {
-          forcedType,
-          fileName: file.name,
-        });
-
-        // Düşük güvende otomatik Hibrit AI desteği (kullanıcı açtıysa)
-        if (autoAiFallback && draft.ocrGuven < aiThreshold) {
-          setProgress({
-            fileName: `${file.name} (${i + 1}/${files.length})`,
-            stage: 'ai_destek',
-            percent: 90,
-            message: `Yerel güven (%${draft.ocrGuven}) düşük, Hibrit AI devreye alınıyor...`,
-          });
-          try {
-            const aiParsed = await analyzeReceiptWithHybridAi(
-              pre.displayDataUrl,
-              draft.belgeTipi,
-              ocr.text
-            );
-            draft = {
-              ...draft,
-              ...aiParsed,
-              okumaYontemi: 'hibrit_ai',
-            };
-            aiUsedCount++;
-          } catch (aiErr: any) {
-            toast.warning(`${file.name}: AI yedeği başarısız (${aiErr?.message}), yerel OCR sonucu kaydediliyor.`);
-          }
+        if (subImages.length > 1) {
+          toast.info(`${file.name}: Tek fotoğrafta ${subImages.length} ayrı fiş tespit edildi, ayrı ayrı okunuyor!`);
         }
 
-        setProgress({
-          fileName: `${file.name} (${i + 1}/${files.length})`,
-          stage: 'kaydediliyor',
-          percent: 95,
-          message: 'Veritabanına kaydediliyor...',
-        });
+        for (let sIdx = 0; sIdx < subImages.length; sIdx++) {
+          const subLabel =
+            subImages.length > 1
+              ? `${file.name} [Fiş ${sIdx + 1}/${subImages.length}]`
+              : `${file.name} (${i + 1}/${files.length})`;
 
-        const res = await apiFetch('/api/okc-records', {
-          method: 'POST',
-          body: JSON.stringify({
-            ...draft,
-            dosyaAdi: file.name,
-            imageDataUrl: pre.displayDataUrl,
-          }),
-        });
+          // 1. Geçiş: Otomatik kağıt kırpma + yumuşak aydınlatma normalizasyonu
+          const pre = await preprocessReceiptImage(subImages[sIdx], {
+            rotation: 0,
+            enhanceContrast,
+            mode: 'adaptive',
+            maxDimension: 2000,
+          });
 
-        if (res?.success && res.data) {
-          setRecords((prev) => [res.data, ...prev]);
-          successCount++;
-        } else {
-          toast.error(`${file.name} kaydedilemedi: ${res?.message || 'Hata'}`);
+          setProgress({
+            fileName: subLabel,
+            stage: 'yerel_ocr',
+            percent: 22,
+            message: 'Tarayıcı içi yerel Türkçe OCR çalışıyor (0 maliyet)...',
+          });
+
+          const ocr1 = await runLocalOcr(pre.ocrDataUrl, (pct, statusText) => {
+            setProgress({
+              fileName: subLabel,
+              stage: 'yerel_ocr',
+              percent: Math.max(22, Math.min(72, 22 + Math.round(pct * 0.5))),
+              message: statusText,
+            });
+          });
+
+          const forcedType: OkcBelgeTipi | undefined =
+            uploadHint !== 'auto'
+              ? uploadHint
+              : activeTab === 'z_raporu'
+              ? 'z_raporu'
+              : undefined;
+
+          let draft = parseTurkishReceiptText(ocr1.text, ocr1.confidence, {
+            forcedType,
+            fileName: subImages.length > 1 ? `${file.name} #${sIdx + 1}` : file.name,
+          });
+
+          // 2. Geçiş (Sıfır Maliyetli Kurtarma): 1. geçişte tutar okunamadıysa veya şüpheliyse
+          // soluk termal fişler (örn: Starbucks) için yumuşak gri tonlamayla 1 kez daha dene!
+          if (enhanceContrast && (draft.toplamTutar === 0 || draft.isSuspect || draft.ocrGuven < 65)) {
+            setProgress({
+              fileName: subLabel,
+              stage: 'yerel_ocr',
+              percent: 76,
+              message: 'Soluk fiş kurtarma (2. yerel OCR geçişi)...',
+            });
+            try {
+              const preSoft = await preprocessReceiptImage(subImages[sIdx], {
+                rotation: 0,
+                enhanceContrast: true,
+                mode: 'softGray',
+                maxDimension: 2000,
+              });
+              const ocr2 = await runLocalOcr(preSoft.ocrDataUrl);
+              const draft2 = parseTurkishReceiptText(ocr2.text, ocr2.confidence, {
+                forcedType,
+                fileName: subImages.length > 1 ? `${file.name} #${sIdx + 1}` : file.name,
+              });
+              const score1 = (draft.toplamTutar || 0) > 0 ? draft.ocrGuven + (draft.isSuspect ? 0 : 15) : 0;
+              const score2 = (draft2.toplamTutar || 0) > 0 ? draft2.ocrGuven + (draft2.isSuspect ? 0 : 15) : 0;
+              if (score2 > score1) {
+                draft = draft2;
+              }
+            } catch {}
+          }
+
+          // Düşük güvende veya _suspect (şüpheli aritmetik) durumunda otomatik Hibrit AI desteği
+          if (autoAiFallback && (draft.ocrGuven < aiThreshold || draft.isSuspect)) {
+            setProgress({
+              fileName: subLabel,
+              stage: 'ai_destek',
+              percent: 88,
+              message: `${draft.isSuspect ? 'Tutar/VKN şüpheli' : `Yerel güven (%${draft.ocrGuven}) düşük`}, Hibrit AI devreye alınıyor...`,
+            });
+            try {
+              const aiParsed = await analyzeReceiptWithHybridAi(
+                pre.displayDataUrl,
+                draft.belgeTipi,
+                draft.hamOcrMetni
+              );
+              draft = {
+                ...draft,
+                ...aiParsed,
+                okumaYontemi: 'hibrit_ai',
+              };
+              aiUsedCount++;
+            } catch (aiErr: any) {
+              toast.warning(`${subLabel}: AI yedeği başarısız (${aiErr?.message}), yerel OCR sonucu kaydediliyor.`);
+            }
+          }
+
+          // Accountie VKN -> Muhasebe Hesap Hafızası (satıcı VKN daha önce kaydedildiyse aynı hesabı otomatik uygula)
+          const cleanVkn = String(draft.vknTckn || '').replace(/\D/g, '');
+          if (cleanVkn && vknMemory[cleanVkn]) {
+            const mem = vknMemory[cleanVkn];
+            if (draft.belgeTipi === 'okc_fis') {
+              if (mem.giderSatisHesapKodu) draft.giderSatisHesapKodu = mem.giderSatisHesapKodu;
+              if (mem.karsiHesapKodu) draft.karsiHesapKodu = mem.karsiHesapKodu;
+            } else {
+              if (mem.kasaHesapKodu) draft.kasaHesapKodu = mem.kasaHesapKodu;
+              if (mem.posHesapKodu) draft.posHesapKodu = mem.posHesapKodu;
+            }
+          }
+
+          // Mükerrer Fiş Koruması (Tarih + VKN + Belge No + Toplam)
+          const fp = `${draft.tarih || ''}|${cleanVkn}|${draft.belgeNo || draft.zNo || ''}|${Number(draft.toplamTutar || 0).toFixed(2)}`;
+          if ((draft.toplamTutar || 0) > 0 && draft.tarih && existingFingerprints.has(fp)) {
+            duplicateCount++;
+            toast.warning(`${subLabel}: Mükerrer fiş tespit edildi (${draft.tarih} • ${formatTL(draft.toplamTutar || 0)}), yine de kontrol için kaydedildi.`);
+          } else if ((draft.toplamTutar || 0) > 0 && draft.tarih) {
+            existingFingerprints.add(fp);
+          }
+
+          setProgress({
+            fileName: subLabel,
+            stage: 'kaydediliyor',
+            percent: 95,
+            message: 'Veritabanına kaydediliyor...',
+          });
+
+          const res = await apiFetch('/api/okc-records', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...draft,
+              dosyaAdi: subImages.length > 1 ? `${file.name} #${sIdx + 1}` : file.name,
+              imageDataUrl: pre.displayDataUrl,
+            }),
+          });
+
+          if (res?.success && res.data) {
+            setRecords((prev) => [res.data, ...prev]);
+            successCount++;
+          } else {
+            toast.error(`${subLabel} kaydedilemedi: ${res?.message || 'Hata'}`);
+          }
         }
       } catch (err: any) {
         console.error('[OKC] Process error:', err);
@@ -259,7 +390,7 @@ export function OkcZModulePage() {
 
     if (successCount > 0) {
       toast.success(
-        `${successCount} belge okundu${aiUsedCount > 0 ? ` (${aiUsedCount} adet Hibrit AI destekli)` : ' (100% Yerel OCR - 0 API maliyeti)'}.`
+        `${successCount} belge okundu${aiUsedCount > 0 ? ` (${aiUsedCount} adet Hibrit AI destekli)` : ' (100% Yerel OCR - 0 API maliyeti)'}${duplicateCount > 0 ? ` • ${duplicateCount} mükerrer uyarı` : ''}.`
       );
     }
   };
@@ -318,7 +449,8 @@ export function OkcZModulePage() {
     } else {
       setRecords((prev) => prev.map((r) => (r.id === updated.id ? res.data : r)));
     }
-    toast.success('Kayıt güncellendi.');
+    saveVknMemory(res.data);
+    toast.success('Kayıt güncellendi (satıcı hesap hafızası kaydedildi).');
   };
 
   const handleCreateManual = () => {
@@ -564,10 +696,10 @@ export function OkcZModulePage() {
             </div>
             <div>
               <div className="text-sm font-semibold text-slate-800">
-                Fiş veya Z Raporu fotoğraflarını / PDF'lerini buraya sürükleyin
+                Fiş / Z Raporu fotoğraflarını sürükleyin veya <kbd className="px-1.5 py-0.5 text-[11px] bg-white border border-slate-300 rounded">Ctrl+V</kbd> ile yapıştırın
               </div>
               <div className="text-xs text-slate-500">
-                Önce tarayıcınızda <b>ücretsiz Yerel OCR</b> ile okunur. İsterseniz düşük güvende otomatik AI yedeği devreye girer.
+                Önce tarayıcınızda <b>ücretsiz 2 geçişli Yerel OCR + VKN/Matematik doğrulama</b> çalışır. Tek fotoğraftaki çoklu fişler otomatik bölünür.
               </div>
             </div>
           </div>
@@ -587,6 +719,16 @@ export function OkcZModulePage() {
                 <option value="z_raporu">Z Raporu</option>
               </select>
             </div>
+
+            <label className="flex items-center gap-1.5 cursor-pointer select-none" title="Tek fotoğrafta yan yana 2-4 fiş varsa otomatik ayrı kırpar">
+              <input
+                type="checkbox"
+                checked={autoSplitMulti}
+                onChange={(e) => setAutoSplitMulti(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600"
+              />
+              <span className="text-slate-700">Çoklu Fiş Böl</span>
+            </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer select-none">
               <input
@@ -820,8 +962,10 @@ export function OkcZModulePage() {
                 filteredRecords.map((r) => {
                   const isZ = r.belgeTipi === 'z_raporu';
                   const lowConf = r.okumaYontemi === 'yerel_ocr' && r.ocrGuven < aiThreshold;
+                  const mathCheck = validateReceiptMath(r);
+                  const vknOk = r.vknTckn ? isValidVknOrTckn(r.vknTckn) : false;
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr key={r.id} className={`hover:bg-slate-50/80 transition-colors ${mathCheck.isSuspect ? 'bg-amber-50/30' : ''}`}>
                       <td className="px-3 py-2.5">
                         <input
                           type="checkbox"
@@ -842,7 +986,13 @@ export function OkcZModulePage() {
                         <div className="font-medium text-slate-800 truncate" title={r.unvan || r.dosyaAdi}>
                           {r.unvan || r.dosyaAdi || 'İsimsiz Belge'}
                         </div>
-                        {r.vknTckn && <div className="text-[10px] text-slate-400 font-mono">VKN: {r.vknTckn}</div>}
+                        {r.vknTckn && (
+                          <div className="text-[10px] font-mono flex items-center gap-1">
+                            <span className={vknOk ? 'text-emerald-700' : 'text-amber-700'}>
+                              VKN: {r.vknTckn} {vknOk ? '✓' : '⚠'}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-slate-700 whitespace-nowrap">
                         {formatTL(r.matrah)}
@@ -884,25 +1034,35 @@ export function OkcZModulePage() {
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                        {r.okumaYontemi === 'hibrit_ai' ? (
-                          <Badge variant="outline" className="border-indigo-300 bg-indigo-50 text-indigo-700 text-[10px]">
-                            <Sparkles className="w-3 h-3 mr-0.5" /> Hibrit AI
-                          </Badge>
-                        ) : r.okumaYontemi === 'manuel' ? (
-                          <Badge variant="outline" className="text-[10px]">Manuel</Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className={
-                              lowConf
-                                ? 'border-amber-300 bg-amber-50 text-amber-800 text-[10px]'
-                                : 'border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px]'
-                            }
-                          >
-                            {lowConf && <AlertTriangle className="w-3 h-3 mr-0.5" />}
-                            Yerel %{Math.round(r.ocrGuven)}
-                          </Badge>
-                        )}
+                        <div className="flex flex-col items-center gap-1">
+                          {r.okumaYontemi === 'hibrit_ai' ? (
+                            <Badge variant="outline" className="border-indigo-300 bg-indigo-50 text-indigo-700 text-[10px]">
+                              <Sparkles className="w-3 h-3 mr-0.5" /> Hibrit AI
+                            </Badge>
+                          ) : r.okumaYontemi === 'manuel' ? (
+                            <Badge variant="outline" className="text-[10px]">Manuel</Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className={
+                                lowConf
+                                  ? 'border-amber-300 bg-amber-50 text-amber-800 text-[10px]'
+                                  : 'border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px]'
+                              }
+                            >
+                              {lowConf && <AlertTriangle className="w-3 h-3 mr-0.5" />}
+                              Yerel %{Math.round(r.ocrGuven)}
+                            </Badge>
+                          )}
+                          {mathCheck.isSuspect && (
+                            <span
+                              title={mathCheck.suspectReasons.join(' • ')}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-medium cursor-help"
+                            >
+                              Şüpheli
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <Badge
