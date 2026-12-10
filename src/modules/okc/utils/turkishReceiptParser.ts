@@ -396,6 +396,12 @@ export function parseTurkishReceiptText(
   // Oran kovalarını TOPLAM ve TOPKDV ile tutarlı hale getir
   let multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
 
+  // Türkiye'de en yüksek KDV oranı %20'dir (KDV dahil tutarın en fazla 20/120 = %16.67'si).
+  // OCR yıldız/gürültü yüzünden "*584,77" -> "4.684,77" gibi imkansız bir KDV okursa reddet!
+  if (toplamTutar > 0 && kdvTutari > round2(toplamTutar * 0.18 + 0.5)) {
+    kdvTutari = 0;
+  }
+
   // Eğer kova toplamı genel toplamdan çok farklıysa (indirim düşüldüyse veya eksik ürün satırı varsa) kovaları sıfırlayıp net toplamdan yeniden dağıt
   if (toplamTutar > 0 && bucketGrossSum > 0 && Math.abs(bucketGrossSum - toplamTutar) > Math.max(2, toplamTutar * 0.08)) {
     kdv0Matrah = 0;
@@ -405,7 +411,7 @@ export function parseTurkishReceiptText(
     multiKdvSum = 0;
   }
 
-  if (kdvTutari <= 0 && multiKdvSum > 0) {
+  if (kdvTutari <= 0 && multiKdvSum > 0 && (toplamTutar <= 0 || multiKdvSum <= round2(toplamTutar * 0.18 + 0.5))) {
     kdvTutari = multiKdvSum;
   }
 
