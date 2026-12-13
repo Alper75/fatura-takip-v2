@@ -4,7 +4,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 // Select bileşenleri performans için native ama shadcn stiliyle giydirilmiştir.
 import { useApp } from '@/context/AppContext';
-import { Upload, FileSpreadsheet, FileText, CheckCircle2, AlertCircle, Search, Landmark, Sparkles, Loader2, ExternalLink, RotateCcw } from 'lucide-react';
+import { Upload, FileSpreadsheet, FileText, CheckCircle2, AlertCircle, Search, Landmark, Sparkles, Loader2, ExternalLink, RotateCcw, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -1388,6 +1388,75 @@ SADECE JSON döndür:
     });
   };
 
+  const handleDownloadExcel = () => {
+    if (satirlar.length === 0) {
+      toast.error('İndirilecek ekstre hareketi bulunamadı.');
+      return;
+    }
+
+    const isFx = Boolean(banka?.dovizTuru && banka.dovizTuru !== 'TRY');
+    const formatTrDate = (d: string) => {
+      const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      return m ? `${m[3]}.${m[2]}.${m[1]}` : d;
+    };
+
+    const rows = satirlar.map((s, idx) => {
+      const cariAdi = s.eslesenCariId
+        ? (cariler.find(c => c.id === s.eslesenCariId)?.unvan || '')
+        : s.transferBankaId
+          ? `Virman: ${bankaHesaplari.find(b => b.id === s.transferBankaId)?.hesapAdi || ''}`
+          : '';
+
+      const tutar = Math.round((Number(s.tutar) || 0) * 100) / 100;
+      const base: Record<string, any> = {
+        'Sıra': idx + 1,
+        'Tarih': formatTrDate(s.tarih),
+        'Açıklama': s.aciklama || '',
+        'Borç (Çıkan)': s.tip === 'borc' ? tutar : 0,
+        'Alacak (Giren)': s.tip === 'alacak' ? tutar : 0,
+        'İşlem Tutarı': s.tip === 'borc' ? -tutar : tutar,
+        'Yön': s.tip === 'borc' ? 'Borç (Çıkış)' : 'Alacak (Giriş)',
+        'Para Birimi': s.dovizTuru || banka?.dovizTuru || 'TRY',
+      };
+
+      if (isFx) {
+        base['Döviz Tutarı'] = Math.round((Number(s.dovizTutar) || 0) * 100) / 100;
+        base['Kur'] = Number(s.dovizKuru) || 0;
+      }
+
+      base['Eşleşen Cari / Hesap'] = cariAdi;
+      base['İşlem Türü'] = s.önerilenTur || '';
+      base['Muhasebe Kodu'] = s.muhasebeKodu || '';
+      return base;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 6 },
+      { wch: 12 },
+      { wch: 52 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 14 },
+      { wch: 11 },
+      ...(isFx ? [{ wch: 14 }, { wch: 10 }] : []),
+      { wch: 28 },
+      { wch: 18 },
+      { wch: 16 },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Banka_Ekstresi');
+
+    const safeBank = String(banka?.hesapAdi || banka?.bankaAdi || 'Banka')
+      .replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ_-]/g, '_')
+      .replace(/_+/g, '_');
+    const today = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(wb, `${safeBank}_Ekstre_${today}.xlsx`);
+    toast.success(`${satirlar.length} hareket Excel (.xlsx) olarak indirildi.`);
+  };
+
   return (
     <Sheet open={isOpen} onOpenChange={onClose}>
       <SheetContent className="w-full sm:max-w-4xl overflow-y-auto" side="right">
@@ -1487,6 +1556,16 @@ SADECE JSON döndür:
                     title="Farklı bir dosya yükle"
                   >
                     <RotateCcw className="w-4 h-4 mr-1.5" /> Farklı Dosya
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleDownloadExcel}
+                    disabled={isProcessing}
+                    className="bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800"
+                    title="Okunan banka ekstresini Excel (.xlsx) olarak indir"
+                  >
+                    <Download className="w-4 h-4 mr-1.5" /> Excel İndir
                   </Button>
                   <Button size="sm" variant="secondary" onClick={analyzeBatchWithAI} disabled={isAiAnalyzing || isProcessing} className="bg-amber-100 text-amber-900 border-amber-200 hover:bg-amber-200">
                     {isAiAnalyzing ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Sparkles className="w-4 h-4 mr-2" />}
