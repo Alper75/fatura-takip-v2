@@ -83,6 +83,9 @@ const distDir = path.join(__dirname, '..', 'dist');
 if (fs.existsSync(distDir)) {
   app.use(express.static(distDir, {
     setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.mjs')) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      }
       if (filePath.endsWith('index.html')) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
         res.setHeader('Pragma', 'no-cache');
@@ -95,8 +98,8 @@ if (fs.existsSync(distDir)) {
     if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
       return next();
     }
-    // Eksik .js / .css / /assets/ dosyaları için index.html döndürme (MIME hatasını önle)
-    if (req.path.startsWith('/assets/') || /\.(js|css|map|woff2?|png|jpe?g|svg|ico)$/i.test(req.path)) {
+    // Eksik .js / .mjs / .css / /assets/ dosyaları için index.html döndürme (MIME hatasını önle)
+    if (req.path.startsWith('/assets/') || /\.(m?js|css|map|woff2?|png|jpe?g|svg|ico|wasm)$/i.test(req.path)) {
       return res.status(404).send('Asset not found');
     }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

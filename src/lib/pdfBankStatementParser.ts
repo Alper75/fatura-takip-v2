@@ -1,7 +1,6 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { ensurePdfJsWorker } from './pdfjsSetup';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+const pdfjsLib = ensurePdfJsWorker();
 
 export interface ParsedStatementRow {
   tarih: string;

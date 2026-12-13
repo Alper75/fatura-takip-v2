@@ -1,8 +1,6 @@
-import * as pdfjsLib from 'pdfjs-dist';
+import { ensurePdfJsWorker } from '@/lib/pdfjsSetup';
 
-if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
-  (pdfjsLib as any).GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${(pdfjsLib as any).version || '4.10.38'}/pdf.worker.min.mjs`;
-}
+const pdfjsLib = ensurePdfJsWorker();
 
 export interface PreprocessOptions {
   rotation?: 0 | 90 | 180 | 270;
