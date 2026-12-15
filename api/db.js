@@ -2,15 +2,15 @@ import { createClient } from '@libsql/client';
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
 
-const url = process.env.TURSO_URL;
-const authToken = process.env.TURSO_AUTH_TOKEN;
+const url = process.env.TEST_SQLITE_URL || process.env.TURSO_URL;
+const authToken = process.env.TEST_SQLITE_URL ? undefined : process.env.TURSO_AUTH_TOKEN;
 
 export const client = url ? createClient({
   url: url,
   authToken: authToken,
 }) : null;
 
-export const SCHEMA_VERSION = '2026_12_10_v1';
+export const SCHEMA_VERSION = '2026_12_15_v1';
 
 export async function initDb(options = { force: false }) {
   if (!client) {
@@ -1047,9 +1047,183 @@ export async function initDb(options = { force: false }) {
       );
     `);
 
+    // ============================================================
+    // STOK FIFO MALİYET, PARTİ TAHSİS, EK MALİYET, FATURASIZ & DENETİM ŞEMASI
+    // ============================================================
+    try {
+      const suCols = (await client.execute('PRAGMA table_info(stok_urunler)')).rows.map(c => c.name);
+      if (!suCols.includes('urun_tipi')) {
+        await client.execute("ALTER TABLE stok_urunler ADD COLUMN urun_tipi TEXT DEFAULT 'STOK'");
+      }
+      if (!suCols.includes('birim_carpani')) {
+        await client.execute('ALTER TABLE stok_urunler ADD COLUMN birim_carpani REAL DEFAULT 1');
+      }
+
+      const shCols = (await client.execute('PRAGMA table_info(stok_hareketler)')).rows.map(c => c.name);
+      if (!shCols.includes('kalem_ref')) {
+        await client.execute('ALTER TABLE stok_hareketler ADD COLUMN kalem_ref TEXT');
+      }
+      if (!shCols.includes('birim_maliyet')) {
+        await client.execute('ALTER TABLE stok_hareketler ADD COLUMN birim_maliyet REAL');
+      }
+      if (!shCols.includes('satis_birim_fiyat')) {
+        await client.execute('ALTER TABLE stok_hareketler ADD COLUMN satis_birim_fiyat REAL');
+      }
+      if (!shCols.includes('maliyet_durumu')) {
+        await client.execute("ALTER TABLE stok_hareketler ADD COLUMN maliyet_durumu TEXT DEFAULT 'KESIN'");
+      }
+      if (!shCols.includes('kaynak_tipi')) {
+        await client.execute("ALTER TABLE stok_hareketler ADD COLUMN kaynak_tipi TEXT DEFAULT 'FATURA'");
+      }
+      if (!shCols.includes('doviz_kuru')) {
+        await client.execute('ALTER TABLE stok_hareketler ADD COLUMN doviz_kuru REAL DEFAULT 1');
+      }
+      if (!shCols.includes('para_birimi')) {
+        await client.execute("ALTER TABLE stok_hareketler ADD COLUMN para_birimi TEXT DEFAULT 'TRY'");
+      }
+      if (!shCols.includes('bagli_hareket_id')) {
+        await client.execute('ALTER TABLE stok_hareketler ADD COLUMN bagli_hareket_id TEXT');
+      }
+
+      const sfCols = (await client.execute('PRAGMA table_info(satis_faturalari)')).rows.map(c => c.name);
+      if (!sfCols.includes('iade_edilen_fatura_id')) {
+        await client.execute('ALTER TABLE satis_faturalari ADD COLUMN iade_edilen_fatura_id TEXT');
+      }
+
+      const afCols = (await client.execute('PRAGMA table_info(alis_faturalari)')).rows.map(c => c.name);
+      if (!afCols.includes('iade_edilen_fatura_id')) {
+        await client.execute('ALTER TABLE alis_faturalari ADD COLUMN iade_edilen_fatura_id TEXT');
+      }
+    } catch (fifoAlterErr) {
+      console.warn('Stok FIFO kolon ekleme uyarısı:', fifoAlterErr.message);
+    }
+
+    // 1. FIFO Parti Tahsisleri (Tek doğru kaynak: GIRIS hareketleri partidir, tüketimler burada tutulur)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS stok_lot_tahsisleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        cikis_hareket_id TEXT NOT NULL,
+        giris_hareket_id TEXT,
+        urun_id TEXT NOT NULL,
+        depo_id TEXT NOT NULL,
+        miktar REAL NOT NULL,
+        birim_maliyet REAL NOT NULL DEFAULT 0,
+        tutar REAL NOT NULL DEFAULT 0,
+        tahsis_tipi TEXT NOT NULL DEFAULT 'OTOMATIK_FIFO',
+        iptal BOOLEAN DEFAULT 0,
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 2. Hizmet Maliyetleri & Doğrudan Ek Maliyetler (Alış partisine veya Satış faturasına bağlanabilir)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS satis_maliyet_kalemleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        hedef_tipi TEXT NOT NULL DEFAULT 'SATIS_FATURA',
+        fatura_id TEXT NOT NULL,
+        kalem_ref TEXT,
+        urun_id TEXT,
+        maliyet_turu TEXT NOT NULL DEFAULT 'HIZMET_MALIYETI',
+        dagitim_yontemi TEXT DEFAULT 'DOGRUDAN',
+        tutar REAL NOT NULL DEFAULT 0,
+        tarih TEXT,
+        aciklama TEXT,
+        bagli_alis_fatura_id TEXT,
+        belgeli BOOLEAN DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 3. Operasyonel Faturasız İşlemler (KDV, Luca ve GİB akışlarından tamamen izole)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS faturasiz_islemler (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        islem_tipi TEXT NOT NULL,
+        islem_no TEXT,
+        tarih TEXT NOT NULL,
+        cari_id TEXT,
+        taraf_adi TEXT,
+        depo_id TEXT,
+        toplam_tutar REAL DEFAULT 0,
+        para_birimi TEXT DEFAULT 'TRY',
+        doviz_kuru REAL DEFAULT 1,
+        belge_durumu TEXT DEFAULT 'BELGESIZ',
+        aciklama TEXT,
+        iptal BOOLEAN DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS faturasiz_islem_kalemleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        islem_id TEXT NOT NULL,
+        kalem_ref TEXT NOT NULL,
+        urun_id TEXT,
+        urun_tipi TEXT DEFAULT 'STOK',
+        urun_adi TEXT,
+        depo_id TEXT,
+        miktar REAL NOT NULL DEFAULT 1,
+        birim TEXT DEFAULT 'Adet',
+        birim_fiyat REAL NOT NULL DEFAULT 0,
+        tutar REAL NOT NULL DEFAULT 0,
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (islem_id) REFERENCES faturasiz_islemler(id) ON DELETE CASCADE
+      );
+    `);
+
+    // 4. Manuel Maliyet & Yeniden Hesaplama Denetim İzi (Audit Log)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS stok_maliyet_denetim (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        islem_tipi TEXT NOT NULL,
+        urun_id TEXT,
+        depo_id TEXT,
+        cikis_hareket_id TEXT,
+        fatura_id TEXT,
+        eski_deger_json TEXT,
+        yeni_deger_json TEXT,
+        kullanici_id INTEGER,
+        kullanici_adi TEXT,
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 5. Kapanmış Dönem Kilidi (Kilitli tarih ve öncesinde izinsiz yeniden hesaplamayı engeller)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS stok_donem_kilitleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        bitis_tarihi TEXT NOT NULL,
+        aciklama TEXT,
+        kilitleyen_kullanici TEXT,
+        aktif BOOLEAN DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     // Tüm modüller için performans indeksleri
     try {
       await client.batch([
+        "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_cikis ON stok_lot_tahsisleri(company_id, cikis_hareket_id, iptal)",
+        "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_giris ON stok_lot_tahsisleri(company_id, giris_hareket_id, iptal)",
+        "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_urun_depo ON stok_lot_tahsisleri(company_id, urun_id, depo_id, iptal)",
+        "CREATE INDEX IF NOT EXISTS idx_sh_company_fatura_kalem ON stok_hareketler(company_id, bagli_fatura_id, kalem_ref)",
+        "CREATE INDEX IF NOT EXISTS idx_satis_maliyet_fatura ON satis_maliyet_kalemleri(company_id, hedef_tipi, fatura_id)",
+        "CREATE INDEX IF NOT EXISTS idx_faturasiz_company_tarih ON faturasiz_islemler(company_id, islem_tipi, tarih DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_faturasiz_kalem_islem ON faturasiz_islem_kalemleri(company_id, islem_id)",
+        "CREATE INDEX IF NOT EXISTS idx_stok_denetim_company ON stok_maliyet_denetim(company_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_stok_donem_kilit ON stok_donem_kilitleri(company_id, aktif, bitis_tarihi DESC)",
         "CREATE INDEX IF NOT EXISTS idx_okc_company_tip_tarih ON okc_fis_z_raporlari(company_id, belge_tipi, tarih DESC)",
         "CREATE INDEX IF NOT EXISTS idx_okc_company_created ON okc_fis_z_raporlari(company_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_stok_urunler_company_name ON stok_urunler(company_id, urun_adi)",

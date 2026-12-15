@@ -1140,7 +1140,7 @@ Eğer belge okunamıyorsa: {"hata": "Belge okunamadı"}`;
       args: [compId]
     }).catch(() => ({ rows: [] }));
     if (ksRs.rows.length > 0 && ksRs.rows[0].setting_value) {
-      try { kdvSettings = JSON.parse(ksRs.rows[0].setting_value); } catch {}
+      try { kdvSettings = JSON.parse(ksRs.rows[0].setting_value); } catch { }
     }
 
     let karsiHesapKodu = '';
@@ -1245,6 +1245,22 @@ Eğer belge okunamıyorsa: {"hata": "Belge okunamadı"}`;
         });
       }
       await client.batch(chStmts, 'write').catch((e) => console.warn('[TelegramBot] Cari hareket eklenemedi:', e.message));
+    }
+
+    if (String(muhasebeKodu || '').trim().startsWith('15') && malHizmetAdi) {
+      try {
+        const { stockSyncService } = await import('./stockSyncService.js');
+        await stockSyncService.syncInvoiceStockMovements(compId, {
+          faturaId,
+          faturaTipi: 'alis',
+          items: [{ name: malHizmetAdi, miktar: 1, birimFiyat: Number(matrah) || Number(tutar) || 0 }],
+          faturaNo,
+          faturaTarihi,
+          muhasebeKodu,
+        });
+      } catch (stErr) {
+        console.warn('[TelegramBot] Stok parti senkronizasyon uyarısı:', stErr.message);
+      }
     }
 
     return {

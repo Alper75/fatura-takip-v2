@@ -833,7 +833,10 @@ class AutoInvoiceFetcherService {
         items: data.items,
         faturaNo: data.faturaNo,
         faturaTarihi: data.faturaTarihi,
-        muhasebeKodu
+        muhasebeKodu,
+        paraBirimi: paraBirimiVal,
+        dovizKuru: dovizKuruVal,
+        otvTutari: Number(data.otvTutari) || 0
       }).catch(err => console.warn('[AutoInvoiceFetcher] Otomatik stok hareketi uyarısı:', err.message));
     }
 

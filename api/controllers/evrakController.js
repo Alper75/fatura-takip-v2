@@ -4,6 +4,7 @@ import { client } from '../db.js';
 import { n } from '../utils/shared.js';
 import { triggerEvrakWorker } from '../services/evrakAiWorker.js';
 import { saveBufferFile } from '../services/fileStorage.js';
+import { stockSyncService } from '../services/stockSyncService.js';
 
 function mapEvrakRow(r) {
   let mahsup = [];
@@ -247,6 +248,16 @@ async function transferSingleEvrak(row, companyId) {
         sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         args: [uuidv4(), cariId, tarih, 'alis_faturasi', Number(row.toplam_tutar) || 0, `Alış Faturası (${row.fatura_no || ''})`, newFaturaId, todayStr, companyId]
       });
+    }
+    if (stockSyncService.isStockAccount(row.muhasebe_kodu) && row.mal_hizmet) {
+      await stockSyncService.syncInvoiceStockMovements(companyId, {
+        faturaId: newFaturaId,
+        faturaTipi: 'alis',
+        items: [{ name: row.mal_hizmet, miktar: 1, birimFiyat: Number(row.matrah) || Number(row.toplam_tutar) || 0 }],
+        faturaNo: row.fatura_no,
+        faturaTarihi: tarih,
+        muhasebeKodu: row.muhasebe_kodu,
+      }).catch((err) => console.warn('[EvrakHavuzu] Stok senkronizasyon uyarısı:', err.message));
     }
   }
 

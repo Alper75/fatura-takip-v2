@@ -653,7 +653,10 @@ export async function importFromLogo(req, res) {
         items: itemsToSync,
         faturaNo,
         faturaTarihi: islemTarihi,
-        muhasebeKodu: finalMuhasebeKodu
+        muhasebeKodu: finalMuhasebeKodu,
+        paraBirimi: paraBirimiVal,
+        dovizKuru: dovizKuruVal,
+        otvTutari: Number(otvTutari) || 0
       }).catch(err => console.warn('İçe aktarım stok hareketi hatası:', err.message));
     }
 
@@ -833,13 +836,14 @@ export async function getSatisFaturalari(req, res) {
                      kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, fatura_tipi, para_birimi, doviz_kuru, doviz_tutari,
                      muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi,
                      cari_id, vade_tarihi, aciklama, olusturma_tarihi, urun_id, depo_id, gib_uuid, luca_transferred_at,
-                     COALESCE(odenen_tutar, 0) as odenen_tutar, kalan_tutar
+                     iade_edilen_fatura_id, COALESCE(odenen_tutar, 0) as odenen_tutar, kalan_tutar
               FROM satis_faturalari WHERE company_id = ? ORDER BY olusturma_tarihi DESC`,
         args: [req.user.companyId]
       }),
       client.execute({
-        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.miktar, sh.birim_fiyat,
-                     u.urun_adi, u.stok_kodu
+        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.depo_id, sh.miktar, sh.birim_fiyat,
+                     sh.kalem_ref, sh.birim_maliyet, sh.satis_birim_fiyat, sh.maliyet_durumu,
+                     u.urun_adi, u.stok_kodu, u.urun_tipi
               FROM stok_hareketler sh
               LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
               WHERE sh.company_id = ? AND sh.bagli_fatura_id IS NOT NULL AND (sh.iptal IS NULL OR sh.iptal = 0)`,
@@ -851,13 +855,23 @@ export async function getSatisFaturalari(req, res) {
     for (const sh of stokRs.rows) {
       if (!sh.bagli_fatura_id) continue;
       const arr = stokByFatura.get(sh.bagli_fatura_id) || [];
+      const satisFiyat = sh.satis_birim_fiyat !== null && sh.satis_birim_fiyat !== undefined
+        ? Number(sh.satis_birim_fiyat)
+        : Number(sh.birim_fiyat) || 0;
       arr.push({
         id: sh.id,
+        hareketId: sh.id,
+        kalemRef: sh.kalem_ref || null,
         urunId: sh.urun_id,
+        depoId: sh.depo_id,
         urunAdi: sh.urun_adi || '',
         stokKodu: sh.stok_kodu || '',
+        urunTipi: sh.urun_tipi || 'STOK',
         miktar: sh.miktar,
-        birimFiyat: sh.birim_fiyat
+        birimFiyat: satisFiyat,
+        satisBirimFiyat: satisFiyat,
+        birimMaliyet: sh.birim_maliyet !== null && sh.birim_maliyet !== undefined ? Number(sh.birim_maliyet) : null,
+        maliyetDurumu: sh.maliyet_durumu || 'KESIN'
       });
       stokByFatura.set(sh.bagli_fatura_id, arr);
     }
@@ -886,6 +900,7 @@ export async function getSatisFaturalari(req, res) {
         vadeTarihi: r.vade_tarihi, aciklama: r.aciklama, olusturmaTarihi: r.olusturma_tarihi,
         urunId: r.urun_id, depoId: r.depo_id,
         gibUuid: r.gib_uuid,
+        iadeEdilenFaturaId: r.iade_edilen_fatura_id || null,
         lucaTransferredAt: r.luca_transferred_at || null,
         odenenTutar: odenen,
         kalanTutar: kalan,
@@ -912,8 +927,8 @@ export async function createSatisFatura(req, res) {
               muhasebe_kodu,karsi_hesap_kodu,pdf_dosya,pdf_dosya_adi,fatura_tarihi,odeme_tarihi,odeme_durumu,
               odeme_dekontu,odeme_dekontu_adi,cari_id,vade_tarihi,aciklama,olusturma_tarihi,company_id,
               urun_id,depo_id,gib_uuid,kdv1,kdv10,kdv20,oiv_tutari,otv_tutari,konaklama_vergisi,
-              fatura_tipi,para_birimi,doviz_kuru,doviz_tutari
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              fatura_tipi,para_birimi,doviz_kuru,doviz_tutari,iade_edilen_fatura_id
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [
         invId, n(f.faturaNo), n(f.tcVkn), n(f.ad), n(f.soyad), n(f.adres), n(f.kdvOrani), n(f.alinanUcret), n(f.matrah), n(f.kdvTutari),
         n(f.tevkifatOrani), n(f.tevkifatTutari), n(f.tevkifatKodu), n(f.stopajOrani), n(f.stopajTutari), n(f.stopajKodu),
@@ -922,7 +937,7 @@ export async function createSatisFatura(req, res) {
         n(f.urunId), n(f.depoId), n(f.gibUuid),
         Number(f.kdv1) || 0, Number(f.kdv10) || 0, Number(f.kdv20) || 0,
         Number(f.oivTutari) || 0, Number(f.otvTutari) || 0, Number(f.konaklamaVergisi) || 0,
-        faturaTipiVal, f.paraBirimi || 'TRY', Number(f.dovizKuru) || 1, n(f.dovizTutari)
+        faturaTipiVal, f.paraBirimi || 'TRY', Number(f.dovizKuru) || 1, n(f.dovizTutari), n(f.iadeEdilenFaturaId)
       ]
     });
 
@@ -939,7 +954,9 @@ export async function createSatisFatura(req, res) {
         items: stokKalemleri,
         faturaNo: f.faturaNo,
         faturaTarihi: f.faturaTarihi,
-        depoId: f.depoId
+        depoId: f.depoId,
+        paraBirimi: f.paraBirimi || 'TRY',
+        dovizKuru: Number(f.dovizKuru) || 1
       }).catch(err => console.warn('Satış stok senkronizasyon hatası:', err.message));
     }
 
@@ -1002,7 +1019,7 @@ export async function updateSatisFatura(req, res) {
         kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?,
         tevkifat_orani=?, tevkifat_tutari=?, stopaj_orani=?, stopaj_tutari=?,
         fatura_tarihi=?, vade_tarihi=?, tevkifat_kodu=?, stopaj_kodu=?,
-        fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?
+        fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?, iade_edilen_fatura_id=?
       WHERE id=? AND company_id = ?`,
       args: [
         nextFaturaNo, pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
@@ -1017,6 +1034,7 @@ export async function updateSatisFatura(req, res) {
         pick(f.stopajOrani, ex.stopaj_orani), pickNum(f.stopajTutari, ex.stopaj_tutari),
         nextFaturaTarihi, pick(f.vadeTarihi, ex.vade_tarihi), pick(f.tevkifatKodu, ex.tevkifat_kodu), pick(f.stopajKodu, ex.stopaj_kodu),
         nextFaturaTipi, pick(f.paraBirimi, ex.para_birimi) || 'TRY', pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1, pick(f.dovizTutari, ex.doviz_tutari),
+        pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
         req.params.id, req.user.companyId
       ]
     });
@@ -1084,13 +1102,13 @@ export async function updateSatisFatura(req, res) {
           items: stokKalemleri,
           faturaNo: nextFaturaNo,
           faturaTarihi: nextFaturaTarihi,
-          depoId: pick(f.depoId, ex.depo_id)
+          depoId: pick(f.depoId, ex.depo_id),
+          paraBirimi: pick(f.paraBirimi, ex.para_birimi) || 'TRY',
+          dovizKuru: pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1
         }).catch(err => console.warn('Satış güncelleme stok senkronizasyon hatası:', err.message));
       } else {
-        await client.execute({
-          sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?',
-          args: [req.params.id, req.user.companyId]
-        });
+        await stockSyncService.removeInvoiceStockMovements(req.user.companyId, req.params.id)
+          .catch(err => console.warn('Satış stok iptal hatası:', err.message));
       }
     }
 
@@ -1128,8 +1146,12 @@ export async function deleteSatisFatura(req, res) {
       }
     }
 
+    await stockSyncService.removeInvoiceStockMovements(req.user.companyId, req.params.id, { forceClosedPeriod: true })
+      .catch(err => console.warn('Satış silme stok iptal hatası:', err.message));
+
     batchStmts.push(
       { sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] },
+      { sql: 'DELETE FROM satis_maliyet_kalemleri WHERE fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] },
       { sql: 'DELETE FROM fatura_tahsilatlar WHERE fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] },
       { sql: 'DELETE FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] },
       { sql: 'DELETE FROM satis_faturalari WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }
@@ -1150,14 +1172,15 @@ export async function getAlisFaturalari(req, res) {
                      fatura_tipi, para_birimi, doviz_kuru, doviz_tutari,
                      muhasebe_kodu, karsi_hesap_kodu, kdv_hesap_kodu, pdf_dosya, pdf_dosya_adi,
                      odeme_tarihi, odeme_durumu, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi,
-                     aciklama, olusturma_tarihi, urun_id, depo_id, vehicle_plate, gib_uuid,
+                     aciklama, olusturma_tarihi, urun_id, depo_id, vehicle_plate, gib_uuid, iade_edilen_fatura_id,
                      mahsup_satirlari, has_kkeg, luca_transferred_at, COALESCE(odenen_tutar, 0) as odenen_tutar, kalan_tutar
               FROM alis_faturalari WHERE company_id = ? ORDER BY olusturma_tarihi DESC`,
         args: [req.user.companyId]
       }),
       client.execute({
-        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.miktar, sh.birim_fiyat,
-                     u.urun_adi, u.stok_kodu
+        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.depo_id, sh.miktar, sh.birim_fiyat,
+                     sh.kalem_ref, sh.birim_maliyet, sh.maliyet_durumu,
+                     u.urun_adi, u.stok_kodu, u.urun_tipi
               FROM stok_hareketler sh
               LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
               WHERE sh.company_id = ? AND sh.bagli_fatura_id IS NOT NULL AND (sh.iptal IS NULL OR sh.iptal = 0)`,
@@ -1171,11 +1194,17 @@ export async function getAlisFaturalari(req, res) {
       const arr = stokByFatura.get(sh.bagli_fatura_id) || [];
       arr.push({
         id: sh.id,
+        hareketId: sh.id,
+        kalemRef: sh.kalem_ref || null,
         urunId: sh.urun_id,
+        depoId: sh.depo_id,
         urunAdi: sh.urun_adi || '',
         stokKodu: sh.stok_kodu || '',
+        urunTipi: sh.urun_tipi || 'STOK',
         miktar: sh.miktar,
-        birimFiyat: sh.birim_fiyat
+        birimFiyat: sh.birim_fiyat,
+        birimMaliyet: sh.birim_maliyet !== null && sh.birim_maliyet !== undefined ? Number(sh.birim_maliyet) : sh.birim_fiyat,
+        maliyetDurumu: sh.maliyet_durumu || 'KESIN'
       });
       stokByFatura.set(sh.bagli_fatura_id, arr);
     }
@@ -1212,6 +1241,7 @@ export async function getAlisFaturalari(req, res) {
         aciklama: r.aciklama, olusturmaTarihi: r.olusturma_tarihi, urunId: r.urun_id, depoId: r.depo_id,
         vehiclePlate: r.vehicle_plate,
         gibUuid: r.gib_uuid,
+        iadeEdilenFaturaId: r.iade_edilen_fatura_id || null,
         odenenTutar: odenen,
         kalanTutar: kalan,
         stokKalemleri: bagliStoklar.length > 0 ? bagliStoklar : undefined,
@@ -1296,8 +1326,8 @@ export async function createAlisFatura(req, res) {
               muhasebe_kodu,karsi_hesap_kodu,kdv_hesap_kodu,pdf_dosya,pdf_dosya_adi,odeme_tarihi,odeme_durumu,
               odeme_dekontu,odeme_dekontu_adi,cari_id,vade_tarihi,aciklama,olusturma_tarihi,company_id,
               urun_id,depo_id,vehicle_plate,kdv1,kdv10,kdv20,oiv_tutari,otv_tutari,konaklama_vergisi,vergi_detay_json,
-              fatura_tipi,para_birimi,doviz_kuru,doviz_tutari,gib_uuid,mahsup_satirlari,has_kkeg
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              fatura_tipi,para_birimi,doviz_kuru,doviz_tutari,gib_uuid,mahsup_satirlari,has_kkeg,iade_edilen_fatura_id
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [
         invId, n(f.faturaNo), n(f.faturaTarihi), n(f.tedarikciAdi), n(f.tedarikciVkn), n(f.malHizmetAdi), n(f.toplamTutar),
         n(f.kdvOrani), n(f.kdvTutari), n(f.matrah), n(f.tevkifatOrani), n(f.tevkifatTutari), n(f.stopajOrani), n(f.stopajTutari),
@@ -1308,7 +1338,7 @@ export async function createAlisFatura(req, res) {
         Number(f.oivTutari) || 0, Number(f.otvTutari) || 0, Number(f.konaklamaVergisi) || 0,
         typeof f.vergiDetayJson === 'string' ? f.vergiDetayJson : null,
         faturaTipiVal, f.paraBirimi || 'TRY', Number(f.dovizKuru) || 1, n(f.dovizTutari), n(f.gibUuid),
-        mahsupJson, hasKkegVal
+        mahsupJson, hasKkegVal, n(f.iadeEdilenFaturaId)
       ]
     });
 
@@ -1326,7 +1356,10 @@ export async function createAlisFatura(req, res) {
         faturaNo: f.faturaNo,
         faturaTarihi: f.faturaTarihi,
         depoId: f.depoId,
-        muhasebeKodu: f.muhasebeKodu
+        muhasebeKodu: f.muhasebeKodu,
+        paraBirimi: f.paraBirimi || 'TRY',
+        dovizKuru: Number(f.dovizKuru) || 1,
+        otvTutari: Number(f.otvTutari) || 0
       }).catch(err => console.warn('Alış stok senkronizasyon hatası:', err.message));
     }
 
@@ -1398,7 +1431,7 @@ export async function updateAlisFatura(req, res) {
         kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?, vergi_detay_json=?,
         fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?,
         muhasebe_kodu=?, karsi_hesap_kodu=?, kdv_hesap_kodu=?,
-        aciklama=?, vade_tarihi=?, mahsup_satirlari=?, has_kkeg=?
+        aciklama=?, vade_tarihi=?, mahsup_satirlari=?, has_kkeg=?, iade_edilen_fatura_id=?
       WHERE id=? AND company_id = ?`,
       args: [
         pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
@@ -1414,6 +1447,7 @@ export async function updateAlisFatura(req, res) {
         nextFaturaTipi, pick(f.paraBirimi, ex.para_birimi) || 'TRY', pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1, pick(f.dovizTutari, ex.doviz_tutari),
         nextMuhasebeKodu, pick(f.karsiHesapKodu, ex.karsi_hesap_kodu), pick(f.kdvHesapKodu, ex.kdv_hesap_kodu),
         pick(f.aciklama, ex.aciklama), pick(f.vadeTarihi, ex.vade_tarihi), mahsupJson, hasKkegVal,
+        pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
         req.params.id, req.user.companyId
       ]
     });
@@ -1481,13 +1515,14 @@ export async function updateAlisFatura(req, res) {
           faturaNo: nextFaturaNo,
           faturaTarihi: nextFaturaTarihi,
           depoId: pick(f.depoId, ex.depo_id),
-          muhasebeKodu: nextMuhasebeKodu
+          muhasebeKodu: nextMuhasebeKodu,
+          paraBirimi: pick(f.paraBirimi, ex.para_birimi) || 'TRY',
+          dovizKuru: pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1,
+          otvTutari: pickNum(f.otvTutari, ex.otv_tutari)
         }).catch(err => console.warn('Alış güncelleme stok senkronizasyon hatası:', err.message));
       } else if (f.stokKalemleri !== undefined || !stockSyncService.isStockAccount(nextMuhasebeKodu)) {
-        await client.execute({
-          sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?',
-          args: [req.params.id, req.user.companyId]
-        });
+        await stockSyncService.removeInvoiceStockMovements(req.user.companyId, req.params.id)
+          .catch(err => console.warn('Alış stok iptal hatası:', err.message));
       }
     }
 
@@ -1522,6 +1557,9 @@ export async function deleteAlisFatura(req, res) {
         });
       }
     }
+
+    await stockSyncService.removeInvoiceStockMovements(req.user.companyId, req.params.id, { forceClosedPeriod: true })
+      .catch(err => console.warn('Alış silme stok iptal hatası:', err.message));
 
     batchStmts.push(
       { sql: 'DELETE FROM stok_hareketler WHERE bagli_fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] },

@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
 import { authMiddleware } from '../auth.js';
 import { stockSyncService } from '../services/stockSyncService.js';
+import { stockCostingService, INBOUND_TYPES } from '../services/stockCostingService.js';
 import { n } from '../utils/shared.js';
 
 const ensureId = (id) => id || uuidv4();
@@ -56,6 +57,7 @@ router.get('/api/stok/urunler', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT id, stok_kodu as stokKodu, barkod, urun_adi as urunAdi, 
+            COALESCE(urun_tipi, 'STOK') as urunTipi, COALESCE(birim_carpani, 1) as birimCarpani,
             kategori_id as kategoriId, ana_birim as anaBirim, minimum_stok as minimumStok, 
             maksimum_stok as maksimumStok, lot_takibi as lotTakibi, 
             son_kullanma_tarihli as sonKullanma_tarihli, aktif, birim_fiyat as birimFiyat, aciklama 
@@ -71,12 +73,15 @@ router.post('/api/stok/urunler', authMiddleware, async (req, res) => {
   try {
     await client.execute({
       sql: `INSERT INTO stok_urunler (
-        id, stok_kodu, barkod, urun_adi, kategori_id, ana_birim, 
+        id, stok_kodu, barkod, urun_adi, urun_tipi, birim_carpani, kategori_id, ana_birim, 
         minimum_stok, maksimum_stok, lot_takibi, son_kullanma_tarihli, 
         aktif, birim_fiyat, aciklama, company_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
-        ensureId(u.id), n(u.stokKodu), n(u.barkod), n(u.urunAdi), n(u.kategoriId), n(u.anaBirim) || 'Adet',
+        ensureId(u.id), n(u.stokKodu), n(u.barkod), n(u.urunAdi),
+        String(u.urunTipi || 'STOK').toUpperCase() === 'HIZMET' ? 'HIZMET' : 'STOK',
+        Number(u.birimCarpani) > 0 ? Number(u.birimCarpani) : 1,
+        n(u.kategoriId), n(u.anaBirim) || 'Adet',
         u.minimumStok || 0, n(u.maksimumStok), u.lotTakibi ? 1 : 0, (u.sonKullanma_tarihli || u.sonKullanmaTarihli) ? 1 : 0,
         u.aktif !== false ? 1 : 0, u.birimFiyat || 0, n(u.aciklama), req.user.companyId
       ]
@@ -90,12 +95,18 @@ router.put('/api/stok/urunler/:id', authMiddleware, async (req, res) => {
   try {
     await client.execute({
       sql: `UPDATE stok_urunler SET 
-        stok_kodu = ?, barkod = ?, urun_adi = ?, kategori_id = ?, ana_birim = ?, 
+        stok_kodu = ?, barkod = ?, urun_adi = ?,
+        urun_tipi = COALESCE(?, urun_tipi, 'STOK'),
+        birim_carpani = COALESCE(?, birim_carpani, 1),
+        kategori_id = ?, ana_birim = ?, 
         minimum_stok = ?, maksimum_stok = ?, lot_takibi = ?, son_kullanma_tarihli = ?, 
         aktif = ?, birim_fiyat = ?, aciklama = ?
         WHERE id = ? AND company_id = ?`,
       args: [
-        n(u.stokKodu), n(u.barkod), n(u.urunAdi), n(u.kategoriId), n(u.anaBirim) || 'Adet',
+        n(u.stokKodu), n(u.barkod), n(u.urunAdi),
+        u.urunTipi ? (String(u.urunTipi).toUpperCase() === 'HIZMET' ? 'HIZMET' : 'STOK') : null,
+        Number(u.birimCarpani) > 0 ? Number(u.birimCarpani) : null,
+        n(u.kategoriId), n(u.anaBirim) || 'Adet',
         u.minimumStok || 0, n(u.maksimumStok), u.lotTakibi ? 1 : 0, (u.sonKullanma_tarihli || u.sonKullanmaTarihli) ? 1 : 0,
         u.aktif !== false ? 1 : 0, u.birimFiyat || 0, n(u.aciklama),
         req.params.id, req.user.companyId
@@ -356,8 +367,10 @@ router.get('/api/stok/hareketler', authMiddleware, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT id, urun_id as urunId, depo_id as depoId, tip, miktar, 
-            birim_fiyat as birimFiyat, tutar, tarih, aciklama, 
-            referans_no as referansNo, iptal
+            birim_fiyat as birimFiyat, birim_maliyet as birimMaliyet,
+            satis_birim_fiyat as satisBirimFiyat, maliyet_durumu as maliyetDurumu,
+            kalem_ref as kalemRef, kaynak_tipi as kaynakTipi, bagli_fatura_id as bagliFaturaId,
+            tutar, tarih, aciklama, referans_no as referansNo, iptal
             FROM stok_hareketler WHERE company_id = ? ORDER BY tarih DESC`,
       args: [req.user.companyId]
     });
@@ -370,6 +383,8 @@ router.post('/api/stok/hareketler', authMiddleware, async (req, res) => {
   console.log('[Stok API] Hareket Kaydı İsteği:', JSON.stringify(h, null, 2));
   try {
     const companyId = n(req.user?.companyId) || 1;
+    const movDate = n(h.tarih) || new Date().toISOString();
+    await stockCostingService.assertPeriodOpen(companyId, movDate);
     
     if (h.tip === 'TRANSFER') {
       const transId1 = uuidv4();
@@ -378,40 +393,47 @@ router.post('/api/stok/hareketler', authMiddleware, async (req, res) => {
       
       const stmts = [
         {
-          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, company_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, bagli_hareket_id, kaynak_tipi, company_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TRANSFER', ?)`,
           args: [
             n(transId1), n(h.urunId), n(h.depoId), 'TRANSFER_CIKIS', n(h.miktar) || 0, 
-            n(h.birimFiyat) || 0, n(h.tutar) || 0, n(h.tarih) || new Date().toISOString(), 
-            n(h.aciklama), n(refNo), n(h.lotNo), n(h.sonKullanmaTarihi), companyId
+            n(h.birimFiyat) || 0, n(h.tutar) || 0, movDate, 
+            n(h.aciklama), n(refNo), n(h.lotNo), n(h.sonKullanmaTarihi), transId2, companyId
           ]
         },
         {
-          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, company_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, bagli_hareket_id, kaynak_tipi, company_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TRANSFER', ?)`,
           args: [
             n(transId2), n(h.urunId), n(h.hedefDepoId), 'TRANSFER_GIRIS', n(h.miktar) || 0, 
-            n(h.birimFiyat) || 0, n(h.tutar) || 0, n(h.tarih) || new Date().toISOString(), 
-            n(h.aciklama), n(refNo), n(h.lotNo), n(h.sonKullanmaTarihi), companyId
+            n(h.birimFiyat) || 0, n(h.tutar) || 0, movDate, 
+            n(h.aciklama), n(refNo), n(h.lotNo), n(h.sonKullanmaTarihi), transId1, companyId
           ]
         }
       ];
-      console.log('[Stok API] Transfer Batch Strt:' , JSON.stringify(stmts, null, 2));
       await client.batch(stmts, "write");
+      await stockCostingService.recalculateProductFifo(companyId, h.urunId, { fromDate: movDate });
     } else {
+      const isInbound = INBOUND_TYPES.has(h.tip);
+      const unitVal = Number(h.birimMaliyet ?? h.birimFiyat) || 0;
+      const kaynakTipi = h.tip === 'DEVIR' ? 'DEVIR' : 'MANUEL';
       const args = [
         ensureId(h.id), n(h.urunId), n(h.depoId), n(h.tip), n(h.miktar) || 0, 
-        n(h.birimFiyat) || 0, n(h.tutar) || 0, n(h.tarih) || new Date().toISOString(), 
+        n(h.birimFiyat) || 0, n(h.tutar) || 0, movDate, 
         n(h.aciklama), n(h.referansNo) || n(h.referans), n(h.lotNo), 
-        n(h.sonKullanmaTarihi), n(h.bagliFaturaId), companyId
+        n(h.sonKullanmaTarihi), n(h.bagliFaturaId),
+        isInbound ? unitVal : null,
+        !isInbound ? (Number(h.satisBirimFiyat ?? h.birimFiyat) || 0) : null,
+        kaynakTipi,
+        companyId
       ];
-      console.log('[Stok API] Normal Hareket Args:', args);
 
       await client.execute({
-        sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, bagli_fatura_id, company_id)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, birim_fiyat, tutar, tarih, aciklama, referans_no, lot_no, son_kullanma_tarihi, bagli_fatura_id, birim_maliyet, satis_birim_fiyat, kaynak_tipi, company_id)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: args
       });
+      await stockCostingService.recalculateProductFifo(companyId, h.urunId, { fromDate: movDate });
     }
     res.json({ success: true });
   } catch (e) { 
@@ -424,7 +446,7 @@ router.put('/api/stok/hareketler/:id/iptal', authMiddleware, async (req, res) =>
   try {
     const companyId = req.user.companyId;
     const movRs = await client.execute({
-      sql: 'SELECT id, tip, referans_no FROM stok_hareketler WHERE id = ? AND company_id = ? LIMIT 1',
+      sql: 'SELECT id, urun_id, tarih, tip, referans_no, bagli_hareket_id FROM stok_hareketler WHERE id = ? AND company_id = ? LIMIT 1',
       args: [req.params.id, companyId]
     });
     const mov = movRs.rows[0];
@@ -432,20 +454,34 @@ router.put('/api/stok/hareketler/:id/iptal', authMiddleware, async (req, res) =>
       return res.status(404).json({ success: false, message: 'Stok hareketi bulunamadı.' });
     }
 
-    const stmts = [
-      {
-        sql: 'UPDATE stok_hareketler SET iptal = 1 WHERE id = ? AND company_id = ?',
-        args: [req.params.id, companyId]
-      }
-    ];
-    // Depolar arası transfer ise eşleşen karşı bacağı da birlikte iptal et
-    if ((mov.tip === 'TRANSFER_CIKIS' || mov.tip === 'TRANSFER_GIRIS') && mov.referans_no && String(mov.referans_no).startsWith('TRA-')) {
-      stmts.push({
-        sql: "UPDATE stok_hareketler SET iptal = 1 WHERE referans_no = ? AND company_id = ? AND tip IN ('TRANSFER_CIKIS', 'TRANSFER_GIRIS')",
+    await stockCostingService.assertPeriodOpen(companyId, mov.tarih);
+
+    const cancelIds = [mov.id];
+    if (mov.bagli_hareket_id) {
+      cancelIds.push(mov.bagli_hareket_id);
+    } else if ((mov.tip === 'TRANSFER_CIKIS' || mov.tip === 'TRANSFER_GIRIS') && mov.referans_no && String(mov.referans_no).startsWith('TRA-')) {
+      const pairRs = await client.execute({
+        sql: "SELECT id FROM stok_hareketler WHERE referans_no = ? AND company_id = ? AND tip IN ('TRANSFER_CIKIS', 'TRANSFER_GIRIS')",
         args: [mov.referans_no, companyId]
       });
+      for (const p of pairRs.rows) {
+        if (!cancelIds.includes(p.id)) cancelIds.push(p.id);
+      }
     }
-    await client.batch(stmts, 'write');
+
+    const ph = cancelIds.map(() => '?').join(',');
+    await client.batch([
+      {
+        sql: `DELETE FROM stok_lot_tahsisleri WHERE company_id = ? AND (cikis_hareket_id IN (${ph}) OR giris_hareket_id IN (${ph}))`,
+        args: [companyId, ...cancelIds, ...cancelIds]
+      },
+      {
+        sql: `UPDATE stok_hareketler SET iptal = 1 WHERE company_id = ? AND id IN (${ph})`,
+        args: [companyId, ...cancelIds]
+      }
+    ], 'write');
+
+    await stockCostingService.recalculateProductFifo(companyId, mov.urun_id, { fromDate: mov.tarih });
     res.json({ success: true, data: { cancelled: true } });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -559,12 +595,14 @@ router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
     const now = new Date().toISOString();
     const refNo = `SAYIM-${Date.now().toString().slice(-6)}`;
 
+    const affectedSayimUrunler = new Set();
     for (const k of kalemlerRs.rows) {
       const diff = k.sayim_miktari - k.sistem_miktari;
       if (diff !== 0) {
+        affectedSayimUrunler.add(k.urun_id);
         movements.push({
-          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, tarih, aciklama, referans_no, company_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO stok_hareketler (id, urun_id, depo_id, tip, miktar, tarih, aciklama, referans_no, kaynak_tipi, company_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SAYIM', ?)`,
           args: [uuidv4(), k.urun_id, sayim.depo_id, diff > 0 ? 'SAYIM_GIRIS' : 'SAYIM_CIKIS', Math.abs(diff), now, 'SAYIM SONUCU DÜZELTME', refNo, req.user.companyId]
         });
       }
@@ -576,6 +614,9 @@ router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
     });
 
     await client.batch(movements, "write");
+    for (const uId of affectedSayimUrunler) {
+      await stockCostingService.recalculateProductFifo(req.user.companyId, uId, { fromDate: now });
+    }
     res.json({ success: true, data: { approved: true } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
