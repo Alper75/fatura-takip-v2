@@ -24,7 +24,8 @@ import {
   Scale,
   TrendingUp,
   UserCheck,
-  ScanText
+  ScanText,
+  Layers
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { cn } from '@/lib/utils';
@@ -143,6 +144,14 @@ export function Sidebar({ onItemClick }: SidebarProps) {
           onActionClick: () => openAlisDrawer(),
           actionTitle: 'Yeni Alış Faturası Ekle',
           permission: 'alisFaturalari'
+        },
+        {
+          id: 'faturasiz-islemler',
+          label: 'Faturasız İşlemler (FIFO)',
+          icon: Layers,
+          onClick: () => setCurrentView('faturasiz-islemler'),
+          view: 'faturasiz-islemler',
+          permission: 'stokYonetimi'
         },
         {
           id: 'muhasebe-fis-inceleme',

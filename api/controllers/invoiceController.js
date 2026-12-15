@@ -829,7 +829,8 @@ export async function parseInvoiceXml(req, res) {
 
 export async function getSatisFaturalari(req, res) {
   try {
-    const [rs, stokRs] = await Promise.all([
+    const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const [rs, stokRs, ekMaliyetRs] = await Promise.all([
       client.execute({
         sql: `SELECT id, fatura_no, fatura_tarihi, ad, soyad, tc_vkn, adres, alinan_ucret, kdv_orani, kdv_tutari, matrah,
                      tevkifat_orani, tevkifat_tutari, tevkifat_kodu, stopaj_orani, stopaj_tutari, stopaj_kodu,
@@ -841,12 +842,19 @@ export async function getSatisFaturalari(req, res) {
         args: [req.user.companyId]
       }),
       client.execute({
-        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.depo_id, sh.miktar, sh.birim_fiyat,
+        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.depo_id, sh.tip, sh.miktar, sh.birim_fiyat,
                      sh.kalem_ref, sh.birim_maliyet, sh.satis_birim_fiyat, sh.maliyet_durumu,
-                     u.urun_adi, u.stok_kodu, u.urun_tipi
+                     u.urun_adi, u.stok_kodu, u.urun_tipi, d.ad as depo_adi
               FROM stok_hareketler sh
               LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
+              LEFT JOIN stok_depolar d ON d.id = sh.depo_id AND d.company_id = sh.company_id
               WHERE sh.company_id = ? AND sh.bagli_fatura_id IS NOT NULL AND (sh.iptal IS NULL OR sh.iptal = 0)`,
+        args: [req.user.companyId]
+      }),
+      client.execute({
+        sql: `SELECT fatura_id, maliyet_turu, tutar
+              FROM satis_maliyet_kalemleri
+              WHERE company_id = ? AND hedef_tipi = 'SATIS_FATURA'`,
         args: [req.user.companyId]
       })
     ]);
@@ -861,13 +869,15 @@ export async function getSatisFaturalari(req, res) {
       arr.push({
         id: sh.id,
         hareketId: sh.id,
+        tip: sh.tip,
         kalemRef: sh.kalem_ref || null,
         urunId: sh.urun_id,
         depoId: sh.depo_id,
+        depoAdi: sh.depo_adi || '',
         urunAdi: sh.urun_adi || '',
         stokKodu: sh.stok_kodu || '',
         urunTipi: sh.urun_tipi || 'STOK',
-        miktar: sh.miktar,
+        miktar: Number(sh.miktar) || 0,
         birimFiyat: satisFiyat,
         satisBirimFiyat: satisFiyat,
         birimMaliyet: sh.birim_maliyet !== null && sh.birim_maliyet !== undefined ? Number(sh.birim_maliyet) : null,
@@ -876,13 +886,56 @@ export async function getSatisFaturalari(req, res) {
       stokByFatura.set(sh.bagli_fatura_id, arr);
     }
 
+    const ekMaliyetByFatura = new Map();
+    for (const em of ekMaliyetRs.rows) {
+      if (!em.fatura_id) continue;
+      const arr = ekMaliyetByFatura.get(em.fatura_id) || [];
+      arr.push({
+        maliyetTuru: em.maliyet_turu || 'DIGER',
+        tutar: Number(em.tutar) || 0,
+      });
+      ekMaliyetByFatura.set(em.fatura_id, arr);
+    }
+
     const mapped = rs.rows.map(r => {
       const bagliStoklar = stokByFatura.get(r.id) || [];
+      const ekMaliyetler = ekMaliyetByFatura.get(r.id) || [];
       const totalAmount = parseFloat(r.alinan_ucret || 0);
       const odenen = parseFloat(r.odenen_tutar || 0);
       const kalan = r.kalan_tutar !== null && r.kalan_tutar !== undefined
         ? parseFloat(r.kalan_tutar)
         : (r.odeme_durumu === 'odendi' ? 0 : Math.max(0, totalAmount - odenen));
+
+      const netSatis = r2(r.matrah);
+      const smmMaliyeti = r2(
+        bagliStoklar.reduce((s, sk) => s + ((Number(sk.miktar) || 0) * (Number(sk.birimMaliyet) || 0)), 0)
+      );
+      let hizmetMaliyeti = 0;
+      let ekMaliyetToplam = 0;
+      for (const em of ekMaliyetler) {
+        if (em.maliyetTuru === 'HIZMET_MALIYETI' || em.maliyetTuru === 'TASERON') {
+          hizmetMaliyeti += em.tutar;
+        } else {
+          ekMaliyetToplam += em.tutar;
+        }
+      }
+      hizmetMaliyeti = r2(hizmetMaliyeti);
+      ekMaliyetToplam = r2(ekMaliyetToplam);
+      const toplamMaliyet = r2(smmMaliyeti + hizmetMaliyeti + ekMaliyetToplam);
+      const isIade = (r.fatura_tipi || 'SATIS') === 'IADE';
+      const brutKar = isIade ? r2(toplamMaliyet - netSatis) : r2(netSatis - toplamMaliyet);
+      const karMarji = netSatis > 0 ? r2((brutKar / netSatis) * 100) : 0;
+
+      let maliyetDurumu = 'KESIN';
+      if (bagliStoklar.length === 0 && ekMaliyetler.length === 0) {
+        maliyetDurumu = 'GIRILMEDI';
+      } else if (bagliStoklar.some((sk) => sk.maliyetDurumu === 'BELIRSIZ' || sk.birimMaliyet === null)) {
+        maliyetDurumu = 'BELIRSIZ';
+      } else if (bagliStoklar.some((sk) => sk.maliyetDurumu === 'TAHMINI')) {
+        maliyetDurumu = 'TAHMINI';
+      } else if (bagliStoklar.some((sk) => sk.maliyetDurumu === 'MANUEL')) {
+        maliyetDurumu = 'MANUEL';
+      }
 
       return {
         id: r.id, faturaNo: r.fatura_no, tcVkn: r.tc_vkn, ad: r.ad, soyad: r.soyad, adres: r.adres,
@@ -904,7 +957,15 @@ export async function getSatisFaturalari(req, res) {
         lucaTransferredAt: r.luca_transferred_at || null,
         odenenTutar: odenen,
         kalanTutar: kalan,
-        stokKalemleri: bagliStoklar.length > 0 ? bagliStoklar : undefined
+        stokKalemleri: bagliStoklar.length > 0 ? bagliStoklar : undefined,
+        netSatis,
+        smmMaliyeti,
+        hizmetMaliyeti,
+        ekMaliyetToplam,
+        toplamMaliyet,
+        brutKar,
+        karMarji,
+        maliyetDurumu,
       };
     });
     res.json({ success: true, data: mapped });

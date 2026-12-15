@@ -12,6 +12,7 @@ import { DepoYonetimi } from '../components/DepoYonetimi';
 import { HareketListesi } from '../components/HareketListesi';
 import { StokSayim } from '../components/StokSayim';
 import { StokRaporlar } from '../components/StokRaporlar';
+import { StokFifoKarlilikRaporlari } from '../components/StokFifoKarlilikRaporlari';
 import { StokHareketForm } from '../components/StokHareketForm';
 import { KritikStokListesi } from '../components/KritikStokListesi';
 import { 
@@ -31,7 +32,8 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ArrowRightLeft,
-  BellRing
+  BellRing,
+  Layers
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 
@@ -206,6 +208,10 @@ export const StokPage: React.FC = () => {
             <ClipboardList className="w-4 h-4 mr-2" />
             Sayım
           </TabsTrigger>
+          <TabsTrigger value="fifo-karlilik" className="rounded-xl px-5 py-2.5 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm text-emerald-700">
+            <Layers className="w-4 h-4 mr-2" />
+            FIFO & Kârlılık
+          </TabsTrigger>
           <TabsTrigger value="reports" className="rounded-xl px-5 py-2.5 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm text-indigo-700">
             <BarChart3 className="w-4 h-4 mr-2" />
             Raporlar
@@ -243,6 +249,10 @@ export const StokPage: React.FC = () => {
 
         <TabsContent value="audit" className="mt-0 outline-none">
            <StokSayim />
+        </TabsContent>
+
+        <TabsContent value="fifo-karlilik" className="mt-0 outline-none">
+           <StokFifoKarlilikRaporlari />
         </TabsContent>
 
         <TabsContent value="reports" className="mt-0 outline-none">

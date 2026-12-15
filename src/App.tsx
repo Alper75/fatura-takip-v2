@@ -46,6 +46,7 @@ const NakitAkisiTakvimi = lazyWithRetry(() => import('./sections/NakitAkisiTakvi
 const FinansRaporlari = lazyWithRetry(() => import('./sections/FinansRaporlari').then(m => ({ default: m.FinansRaporlari })));
 const EvrakHavuzu = lazyWithRetry(() => import('./sections/EvrakHavuzu').then(m => ({ default: m.EvrakHavuzu })));
 const OkcZModulePage = lazyWithRetry(() => import('./modules/okc/pages/OkcZModulePage').then(m => ({ default: m.OkcZModulePage })));
+const FaturasizIslemler = lazyWithRetry(() => import('./sections/FaturasizIslemler').then(m => ({ default: m.FaturasizIslemler })));
 const KullaniciYetkiYonetimi = lazyWithRetry(() => import('./sections/KullaniciYetkiYonetimi'));
 const DijitalVergiDairesi = lazyWithRetry(() => import('./sections/DijitalVergiDairesi').then(m => ({ default: m.DijitalVergiDairesi })));
 
@@ -118,6 +119,8 @@ function AppContent() {
             return <EvrakHavuzu />;
           case 'okc-z-raporu':
             return <OkcZModulePage />;
+          case 'faturasiz-islemler':
+            return <FaturasizIslemler />;
           case 'banka-liste':
             return <BankaListe />;
           case 'banka-ekstre-liste':

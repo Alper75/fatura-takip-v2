@@ -51,16 +51,20 @@ import {
   CreditCard,
   Receipt,
   Edit,
-  Send
+  Send,
+  Layers,
+  TrendingUp,
+  TrendingDown
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
 import { ODEME_DURUMU_LABELS, ODEME_DURUMU_COLORS } from '@/types';
 import { FilterBar } from '@/components/FilterBar';
 import type { FilterValues } from '@/components/FilterBar';
-import { useUrunler } from '../modules/stok/hooks/useStokQuery';
+import { useUrunler, useDepolar } from '../modules/stok/hooks/useStokQuery';
 import { SatisExcelAktarDrawer } from './SatisExcelAktarDrawer';
 import { ParcaliOdemeModal } from '@/components/ParcaliOdemeModal';
+import { SatisMaliyetDetayModal, type SatisMaliyetHedef } from '@/components/SatisMaliyetDetayModal';
 
 export function SatisFaturaListesi() {
   const { 
@@ -77,10 +81,14 @@ export function SatisFaturaListesi() {
     addSatisFatura,
     isIsletmeDefteri,
     fetchSatisFaturalari,
-    fetchCariHareketler
+    fetchCariHareketler,
+    alisFaturalari
   } = useApp();
   
   const { data: urunler } = useUrunler();
+  const { data: depolar = [] } = useDepolar();
+  const [maliyetFilter, setMaliyetFilter] = useState<'ALL' | 'KARLI' | 'ZARARLI' | 'BELIRSIZ_EKSIK' | 'TAHMINI' | 'MANUEL'>('ALL');
+  const [maliyetDetayHedef, setMaliyetDetayHedef] = useState<SatisMaliyetHedef | null>(null);
   
   const [faturaToDelete, setFaturaToDelete] = useState<string | null>(null);
   const [selectedPartialFatura, setSelectedPartialFatura] = useState<any>(null);
@@ -263,7 +271,22 @@ export function SatisFaturaListesi() {
     const matchesAmount = (!filterValues.minAmount || amount >= parseFloat(filterValues.minAmount)) &&
                           (!filterValues.maxAmount || amount <= parseFloat(filterValues.maxAmount));
 
-    return matchesSearch && matchesStatus && matchesDate && matchesAmount;
+    const durum = fatura.maliyetDurumu || 'GIRILMEDI';
+    const brutKar = Number(fatura.brutKar ?? (Number(fatura.matrah) || 0));
+    let matchesMaliyet = true;
+    if (maliyetFilter === 'KARLI') {
+      matchesMaliyet = durum !== 'GIRILMEDI' && brutKar > 0;
+    } else if (maliyetFilter === 'ZARARLI') {
+      matchesMaliyet = brutKar < 0;
+    } else if (maliyetFilter === 'BELIRSIZ_EKSIK') {
+      matchesMaliyet = durum === 'GIRILMEDI' || durum === 'BELIRSIZ';
+    } else if (maliyetFilter === 'TAHMINI') {
+      matchesMaliyet = durum === 'TAHMINI';
+    } else if (maliyetFilter === 'MANUEL') {
+      matchesMaliyet = durum === 'MANUEL';
+    }
+
+    return matchesSearch && matchesStatus && matchesDate && matchesAmount && matchesMaliyet;
   });
 
   const formatCurrency = (value: number) => {
@@ -336,9 +359,23 @@ export function SatisFaturaListesi() {
       muhasebeKodu: fatura.muhasebeKodu || '',
       aciklama: fatura.aciklama || '',
       cariId: fatura.cariId,
+      faturaTipi: fatura.faturaTipi || 'SATIS',
+      iadeEdilenFaturaId: fatura.iadeEdilenFaturaId || null,
       stokKalemleri: fatura.stokKalemleri
     };
     openSatisDrawer(initialData as any);
+  };
+
+  const openMaliyetDetay = (fatura: typeof satisFaturalari[0]) => {
+    setMaliyetDetayHedef({
+      id: fatura.id,
+      hedefTipi: 'SATIS_FATURA',
+      belgeNo: fatura.faturaNo || '-',
+      tarih: fatura.faturaTarihi,
+      musteriAdi: `${fatura.ad || ''} ${fatura.soyad || ''}`.trim(),
+      netSatis: Number(fatura.netSatis ?? fatura.matrah ?? 0),
+      faturaTipi: fatura.faturaTipi || 'SATIS',
+    });
   };
 
   const openOdemeDialog = (fatura: typeof satisFaturalari[0]) => {
@@ -465,6 +502,31 @@ export function SatisFaturaListesi() {
         searchPlaceholder="İsim, VKN veya adres ara..." 
       />
 
+      {/* Kârlılık & FIFO Maliyet Durumu Hızlı Filtreleri */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { key: 'ALL', label: 'Tümü' },
+          { key: 'KARLI', label: 'Kârlı Satışlar' },
+          { key: 'ZARARLI', label: 'Zararlı Satışlar' },
+          { key: 'BELIRSIZ_EKSIK', label: 'Maliyeti Girilmemiş / Belirsiz' },
+          { key: 'TAHMINI', label: 'Tahmini Maliyetli (Eksi Stok)' },
+          { key: 'MANUEL', label: 'Manuel Parti / Maliyetli' },
+        ].map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            onClick={() => setMaliyetFilter(chip.key as any)}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
+              maliyetFilter === chip.key
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+            }`}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+
       {/* Tablo */}
       <Card className="border-0 shadow-sm">
         <CardContent className="p-0">
@@ -476,7 +538,10 @@ export function SatisFaturaListesi() {
                   <TableHead className="font-semibold text-slate-700">T.C. / VKN</TableHead>
                   <TableHead className="font-semibold text-slate-700">Ad Soyad</TableHead>
                   <TableHead className="font-semibold text-slate-700">Stok Kalemleri</TableHead>
-                  <TableHead className="font-semibold text-slate-700 text-right">Matrah</TableHead>
+                  <TableHead className="font-semibold text-slate-700 text-right">Net Satış</TableHead>
+                  <TableHead className="font-semibold text-slate-700 text-right">Maliyet (FIFO)</TableHead>
+                  <TableHead className="font-semibold text-slate-700 text-right">Brüt Kâr / Marj</TableHead>
+                  <TableHead className="font-semibold text-slate-700 text-center">Maliyet Durumu</TableHead>
                   <TableHead className="font-semibold text-slate-700 text-right">KDV</TableHead>
                   <TableHead className="font-semibold text-slate-700 text-right">Toplam</TableHead>
                   <TableHead className="font-semibold text-slate-700 text-center">Ödeme</TableHead>
@@ -487,7 +552,7 @@ export function SatisFaturaListesi() {
               <TableBody>
                 {filteredFaturalar.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={9} className="h-32 text-center">
+                    <TableCell colSpan={13} className="h-32 text-center">
                       <div className="flex flex-col items-center justify-center text-slate-400">
                         <FileText className="w-10 h-10 mb-2 opacity-50" />
                         <p className="text-sm">Henüz satış faturası kaydı bulunmuyor</p>
@@ -574,7 +639,88 @@ export function SatisFaturaListesi() {
                         </div>
                       </TableCell>
                       <TableCell className="text-right font-medium text-slate-700">
-                        {formatCurrency(fatura.matrah)}
+                        <div>{formatCurrency(fatura.netSatis ?? fatura.matrah)}</div>
+                        {fatura.faturaTipi === 'IADE' && (
+                          <Badge className="bg-rose-100 text-rose-700 text-[9px] mt-0.5">İADE</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <button
+                          type="button"
+                          onClick={() => openMaliyetDetay(fatura)}
+                          className="text-right hover:underline font-medium text-slate-700"
+                          title="Tüketilen alış partilerini ve hizmet/ek maliyetleri görüntüle veya değiştir"
+                        >
+                          {formatCurrency(fatura.toplamMaliyet || 0)}
+                        </button>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {fatura.maliyetDurumu === 'GIRILMEDI' ? (
+                          <button
+                            type="button"
+                            onClick={() => openMaliyetDetay(fatura)}
+                            className="text-[11px] text-indigo-600 hover:underline font-medium"
+                          >
+                            + Maliyet Gir
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openMaliyetDetay(fatura)}
+                            className="text-right group/kar"
+                            title="Kârlılık ve parti kırılımını aç"
+                          >
+                            <div
+                              className={`font-bold text-xs flex items-center justify-end gap-1 ${
+                                (fatura.brutKar || 0) >= 0 ? 'text-emerald-700' : 'text-red-600'
+                              }`}
+                            >
+                              {(fatura.brutKar || 0) >= 0 ? (
+                                <TrendingUp className="w-3 h-3" />
+                              ) : (
+                                <TrendingDown className="w-3 h-3" />
+                              )}
+                              {formatCurrency(fatura.brutKar || 0)}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-semibold">
+                              Marj: %{Number(fatura.karMarji || 0).toFixed(1)}
+                            </div>
+                          </button>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <button
+                          type="button"
+                          onClick={() => openMaliyetDetay(fatura)}
+                          className="hover:opacity-85 transition-opacity"
+                          title="Parti seçimi ve maliyet detayları"
+                        >
+                          {fatura.maliyetDurumu === 'KESIN' && (
+                            <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 text-[10px]">
+                              FIFO KESİN
+                            </Badge>
+                          )}
+                          {fatura.maliyetDurumu === 'MANUEL' && (
+                            <Badge className="bg-indigo-100 text-indigo-800 hover:bg-indigo-100 text-[10px]">
+                              MANUEL PARTİ
+                            </Badge>
+                          )}
+                          {fatura.maliyetDurumu === 'TAHMINI' && (
+                            <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100 text-[10px]">
+                              TAHMİNİ
+                            </Badge>
+                          )}
+                          {fatura.maliyetDurumu === 'BELIRSIZ' && (
+                            <Badge className="bg-red-100 text-red-800 hover:bg-red-100 text-[10px]">
+                              BELİRSİZ
+                            </Badge>
+                          )}
+                          {(!fatura.maliyetDurumu || fatura.maliyetDurumu === 'GIRILMEDI') && (
+                            <Badge variant="outline" className="text-slate-500 border-dashed text-[10px]">
+                              Maliyet Yok
+                            </Badge>
+                          )}
+                        </button>
                       </TableCell>
                       <TableCell className="text-right text-slate-600">
                         <span className="text-xs text-slate-400">%{fatura.kdvOrani}</span>
@@ -694,6 +840,17 @@ export function SatisFaturaListesi() {
                             <CreditCard className="w-4 h-4" />
                           </Button>
 
+                          {/* Parti & Maliyet Detayı */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openMaliyetDetay(fatura)}
+                            className="text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
+                            title="FIFO Parti Seçimi & Maliyet/Kârlılık Detayı"
+                          >
+                            <Layers className="w-4 h-4" />
+                          </Button>
+
                           {/* Düzenle Butonu */}
                           <Button
                             variant="ghost"
@@ -763,46 +920,70 @@ export function SatisFaturaListesi() {
       </Card>
 
       {/* Özet Kartları */}
-      {filteredFaturalar.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <Card className="border-0 shadow-sm bg-blue-50/50">
-            <CardContent className="p-4">
-              <p className="text-sm text-slate-500 mb-1">Toplam Matrah</p>
-              <p className="text-xl font-bold text-slate-900">
-                {formatCurrency(filteredFaturalar.reduce((acc, f) => acc + (Number(f.matrah) || 0), 0))}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-0 shadow-sm bg-orange-50/50">
-            <CardContent className="p-4">
-              <p className="text-sm text-slate-500 mb-1">Toplam KDV</p>
-              <p className="text-xl font-bold text-slate-900">
-                {formatCurrency(filteredFaturalar.reduce((acc, f) => acc + (Number(f.kdvTutari) || 0), 0))}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-0 shadow-sm bg-green-50/50">
-            <CardContent className="p-4">
-              <p className="text-sm text-slate-500 mb-1">Genel Toplam</p>
-              <p className="text-xl font-bold text-slate-900">
-                {formatCurrency(filteredFaturalar.reduce((acc, f) => acc + (Number(f.alinanUcret) || 0), 0))}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-0 shadow-sm bg-purple-50/50">
-            <CardContent className="p-4">
-              <p className="text-sm text-slate-500 mb-1">Ödenen</p>
-              <p className="text-xl font-bold text-slate-900">
-                {formatCurrency(
-                  filteredFaturalar
-                    .filter(f => f.odemeDurumu === 'odendi')
-                    .reduce((acc, f) => acc + (Number(f.alinanUcret) || 0), 0)
-                )}
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      {filteredFaturalar.length > 0 && (() => {
+        const toplamNetSatis = filteredFaturalar.reduce((acc, f) => acc + (Number(f.netSatis ?? f.matrah) || 0), 0);
+        const toplamMaliyetSum = filteredFaturalar.reduce((acc, f) => acc + (Number(f.toplamMaliyet) || 0), 0);
+        const toplamBrutKar = filteredFaturalar
+          .filter((f) => f.maliyetDurumu && f.maliyetDurumu !== 'GIRILMEDI')
+          .reduce((acc, f) => acc + (Number(f.brutKar) || 0), 0);
+        const maliyetiGirilenSatis = filteredFaturalar
+          .filter((f) => f.maliyetDurumu && f.maliyetDurumu !== 'GIRILMEDI')
+          .reduce((acc, f) => acc + (Number(f.netSatis ?? f.matrah) || 0), 0);
+        const ortMarj = maliyetiGirilenSatis > 0 ? ((toplamBrutKar / maliyetiGirilenSatis) * 100).toFixed(1) : '0.0';
+
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+            <Card className="border-0 shadow-sm bg-blue-50/50">
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Net Satış (Matrah)</p>
+                <p className="text-lg font-bold text-slate-900">{formatCurrency(toplamNetSatis)}</p>
+              </CardContent>
+            </Card>
+            <Card className="border-0 shadow-sm bg-slate-100/70">
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Toplam Maliyet (SMM+Ek)</p>
+                <p className="text-lg font-bold text-slate-800">{formatCurrency(toplamMaliyetSum)}</p>
+              </CardContent>
+            </Card>
+            <Card className={`border-0 shadow-sm ${toplamBrutKar >= 0 ? 'bg-emerald-50/70' : 'bg-red-50/70'}`}>
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Gerçekleşen Brüt Kâr (%{ortMarj})</p>
+                <p className={`text-lg font-bold ${toplamBrutKar >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
+                  {formatCurrency(toplamBrutKar)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-0 shadow-sm bg-orange-50/50">
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Toplam KDV</p>
+                <p className="text-lg font-bold text-slate-900">
+                  {formatCurrency(filteredFaturalar.reduce((acc, f) => acc + (Number(f.kdvTutari) || 0), 0))}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-0 shadow-sm bg-green-50/50">
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Genel Toplam (KDV Dahil)</p>
+                <p className="text-lg font-bold text-slate-900">
+                  {formatCurrency(filteredFaturalar.reduce((acc, f) => acc + (Number(f.alinanUcret) || 0), 0))}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-0 shadow-sm bg-purple-50/50">
+              <CardContent className="p-4">
+                <p className="text-xs text-slate-500 mb-1">Ödenen</p>
+                <p className="text-lg font-bold text-slate-900">
+                  {formatCurrency(
+                    filteredFaturalar
+                      .filter(f => f.odemeDurumu === 'odendi')
+                      .reduce((acc, f) => acc + (Number(f.alinanUcret) || 0), 0)
+                  )}
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* Ödeme Dialog */}
       <Dialog open={odemeDialogOpen} onOpenChange={setOdemeDialogOpen}>
@@ -943,6 +1124,23 @@ export function SatisFaturaListesi() {
         onSuccess={() => {
           if (fetchSatisFaturalari) fetchSatisFaturalari();
           if (fetchCariHareketler) fetchCariHareketler();
+        }}
+      />
+
+      <SatisMaliyetDetayModal
+        open={Boolean(maliyetDetayHedef)}
+        onClose={() => setMaliyetDetayHedef(null)}
+        hedef={maliyetDetayHedef}
+        depolar={depolar}
+        alisFaturalari={(alisFaturalari || []).map((a) => ({
+          id: a.id,
+          faturaNo: a.faturaNo,
+          tedarikciAdi: a.tedarikciAdi,
+          matrah: Number(a.matrah) || 0,
+          toplamTutar: Number(a.toplamTutar) || 0,
+        }))}
+        onChanged={() => {
+          if (fetchSatisFaturalari) fetchSatisFaturalari();
         }}
       />
     </div>

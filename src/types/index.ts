@@ -46,6 +46,16 @@ export interface SatisFatura {
   dovizKuru?: number;
   dovizTutar?: number;
   dovizTutari?: number;
+  iadeEdilenFaturaId?: string | null;
+  // FIFO Maliyet & Kârlılık Alanları
+  netSatis?: number;
+  smmMaliyeti?: number;
+  hizmetMaliyeti?: number;
+  ekMaliyetToplam?: number;
+  toplamMaliyet?: number;
+  brutKar?: number;
+  karMarji?: number;
+  maliyetDurumu?: 'KESIN' | 'MANUEL' | 'TAHMINI' | 'BELIRSIZ' | 'GIRILMEDI';
 }
 
 export interface SatisFaturaFormData {
@@ -644,6 +654,7 @@ export type ViewType =
   | 'finans-raporlari'
   | 'evrak-havuzu'
   | 'okc-z-raporu'
+  | 'faturasiz-islemler'
   | 'kullanici-yonetimi'
   | 'dijital-vergi-dairesi';
 

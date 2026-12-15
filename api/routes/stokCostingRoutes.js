@@ -371,28 +371,99 @@ router.delete('/api/stok/donem-kilitleri/:id', authMiddleware, async (req, res) 
 router.get('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
   try {
     const companyId = req.user.companyId;
-    const [islemRs, kalemRs] = await Promise.all([
+    const [islemRs, kalemRs, movRs, ekMaliyetRs] = await Promise.all([
       client.execute({
-        sql: 'SELECT * FROM faturasiz_islemler WHERE company_id = ? AND (iptal IS NULL OR iptal = 0) ORDER BY tarih DESC, created_at DESC',
+        sql: `SELECT fi.*, d.ad as depo_adi
+              FROM faturasiz_islemler fi
+              LEFT JOIN stok_depolar d ON d.id = fi.depo_id AND d.company_id = fi.company_id
+              WHERE fi.company_id = ? AND (fi.iptal IS NULL OR fi.iptal = 0)
+              ORDER BY fi.tarih DESC, fi.created_at DESC`,
         args: [companyId]
       }),
       client.execute({
         sql: 'SELECT * FROM faturasiz_islem_kalemleri WHERE company_id = ? ORDER BY created_at ASC',
         args: [companyId]
+      }),
+      client.execute({
+        sql: `SELECT id, bagli_fatura_id, kalem_ref, urun_id, depo_id, tip, miktar, birim_maliyet, maliyet_durumu
+              FROM stok_hareketler
+              WHERE company_id = ? AND kaynak_tipi = 'FATURASIZ' AND (iptal IS NULL OR iptal = 0)`,
+        args: [companyId]
+      }),
+      client.execute({
+        sql: `SELECT fatura_id, maliyet_turu, tutar
+              FROM satis_maliyet_kalemleri
+              WHERE company_id = ? AND hedef_tipi = 'FATURASIZ_SATIS'`,
+        args: [companyId]
       })
     ]);
 
+    const movByIslem = new Map();
+    const movByRef = new Map();
+    for (const m of movRs.rows) {
+      if (m.bagli_fatura_id) {
+        const arr = movByIslem.get(m.bagli_fatura_id) || [];
+        arr.push(m);
+        movByIslem.set(m.bagli_fatura_id, arr);
+      }
+      if (m.kalem_ref) {
+        movByRef.set(`${m.bagli_fatura_id}::${m.kalem_ref}`, m);
+      }
+    }
+
+    const ekByIslem = new Map();
+    for (const em of ekMaliyetRs.rows) {
+      const arr = ekByIslem.get(em.fatura_id) || [];
+      arr.push(em);
+      ekByIslem.set(em.fatura_id, arr);
+    }
+
     const kalemMap = new Map();
     for (const k of kalemRs.rows) {
+      const mov = k.kalem_ref ? movByRef.get(`${k.islem_id}::${k.kalem_ref}`) : null;
       const arr = kalemMap.get(k.islem_id) || [];
-      arr.push(k);
+      arr.push({
+        ...k,
+        hareket_id: mov?.id || null,
+        birim_maliyet: mov?.birim_maliyet !== undefined && mov?.birim_maliyet !== null ? Number(mov.birim_maliyet) : null,
+        maliyet_durumu: mov?.maliyet_durumu || null,
+      });
       kalemMap.set(k.islem_id, arr);
     }
 
-    const data = islemRs.rows.map((r) => ({
-      ...r,
-      kalemler: kalemMap.get(r.id) || [],
-    }));
+    const data = islemRs.rows.map((r) => {
+      const kalemler = kalemMap.get(r.id) || [];
+      const movs = movByIslem.get(r.id) || [];
+      const eks = ekByIslem.get(r.id) || [];
+      const toplamTutar = round2(Number(r.toplam_tutar) || 0);
+
+      const smmMaliyeti = round2(
+        movs.reduce((s, m) => s + (Number(m.miktar) || 0) * (Number(m.birim_maliyet) || 0), 0)
+      );
+      const ekMaliyetToplam = round2(eks.reduce((s, e) => s + (Number(e.tutar) || 0), 0));
+      const toplamMaliyet = r.islem_tipi === 'ALIS' ? toplamTutar : round2(smmMaliyeti + ekMaliyetToplam);
+      const brutKar = r.islem_tipi === 'SATIS' ? round2(toplamTutar - toplamMaliyet) : 0;
+      const karMarji = r.islem_tipi === 'SATIS' && toplamTutar > 0 ? round2((brutKar / toplamTutar) * 100) : 0;
+
+      let maliyetDurumu = 'KESIN';
+      if (r.islem_tipi === 'SATIS') {
+        if (movs.length === 0 && eks.length === 0) maliyetDurumu = 'GIRILMEDI';
+        else if (movs.some((m) => m.maliyet_durumu === 'BELIRSIZ' || m.birim_maliyet === null)) maliyetDurumu = 'BELIRSIZ';
+        else if (movs.some((m) => m.maliyet_durumu === 'TAHMINI')) maliyetDurumu = 'TAHMINI';
+        else if (movs.some((m) => m.maliyet_durumu === 'MANUEL')) maliyetDurumu = 'MANUEL';
+      }
+
+      return {
+        ...r,
+        kalemler,
+        smmMaliyeti,
+        ekMaliyetToplam,
+        toplamMaliyet,
+        brutKar,
+        karMarji,
+        maliyetDurumu,
+      };
+    });
     res.json({ success: true, data });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -413,6 +484,7 @@ router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
     const toplamTutar = round2(
       kalemler.reduce((s, k) => s + ((Number(k.miktar) || 1) * (Number(k.birimFiyat) || 0)), 0)
     );
+    const islemNo = n(b.islemNo) || `FTS-${Date.now().toString().slice(-6)}`;
 
     const stmts = [
       {
@@ -422,7 +494,7 @@ router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         args: [
           id, companyId, islemTipi,
-          n(b.islemNo) || `FTS-${Date.now().toString().slice(-6)}`,
+          islemNo,
           tarih, n(b.cariId), n(b.tarafAdi), n(b.depoId),
           toplamTutar, b.paraBirimi || 'TRY', Number(b.dovizKuru) || 1,
           b.belgeDurumu || 'BELGESIZ', n(b.aciklama)
@@ -470,7 +542,7 @@ router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
         faturaId: id,
         faturaTipi: islemTipi === 'ALIS' ? 'alis' : 'satis',
         items: syncItems,
-        faturaNo: b.islemNo || `FTS-${id.slice(0, 6)}`,
+        faturaNo: islemNo,
         faturaTarihi: tarih,
         depoId: b.depoId,
         muhasebeKodu: islemTipi === 'ALIS' ? '153' : undefined,
@@ -479,6 +551,103 @@ router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
         kaynakTipi: 'FATURASIZ',
       });
     }
+
+    res.json({ success: true, id });
+  } catch (e) {
+    res.status(400).json({ success: false, message: e.message });
+  }
+});
+
+router.put('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const id = req.params.id;
+    const b = req.body || {};
+    const exRs = await client.execute({
+      sql: 'SELECT * FROM faturasiz_islemler WHERE id = ? AND company_id = ? AND (iptal IS NULL OR iptal = 0) LIMIT 1',
+      args: [id, companyId]
+    });
+    const ex = exRs.rows[0];
+    if (!ex) return res.status(404).json({ success: false, message: 'Faturasız işlem bulunamadı.' });
+
+    const islemTipi = String(b.islemTipi || ex.islem_tipi || 'SATIS').toUpperCase() === 'ALIS' ? 'ALIS' : 'SATIS';
+    const tarih = b.tarih || ex.tarih;
+    const kalemler = Array.isArray(b.kalemler) ? b.kalemler : [];
+
+    await stockCostingService.assertPeriodOpen(companyId, tarih);
+
+    const toplamTutar = round2(
+      kalemler.reduce((s, k) => s + ((Number(k.miktar) || 1) * (Number(k.birimFiyat) || 0)), 0)
+    );
+    const islemNo = n(b.islemNo) || ex.islem_no;
+
+    const stmts = [
+      {
+        sql: `UPDATE faturasiz_islemler
+              SET islem_tipi = ?, islem_no = ?, tarih = ?, cari_id = ?, taraf_adi = ?, depo_id = ?,
+                  toplam_tutar = ?, para_birimi = ?, doviz_kuru = ?, belge_durumu = ?, aciklama = ?,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE id = ? AND company_id = ?`,
+        args: [
+          islemTipi, islemNo, tarih, n(b.cariId), n(b.tarafAdi), n(b.depoId),
+          toplamTutar, b.paraBirimi || 'TRY', Number(b.dovizKuru) || 1,
+          b.belgeDurumu || 'BELGESIZ', n(b.aciklama),
+          id, companyId
+        ]
+      },
+      {
+        sql: 'DELETE FROM faturasiz_islem_kalemleri WHERE islem_id = ? AND company_id = ?',
+        args: [id, companyId]
+      }
+    ];
+
+    const syncItems = [];
+    for (let idx = 0; idx < kalemler.length; idx++) {
+      const k = kalemler[idx];
+      const kalemRef = k.kalemRef || `${id}:L${idx + 1}`;
+      const miktar = Math.abs(Number(k.miktar) || 1);
+      const birimFiyat = Number(k.birimFiyat) || 0;
+      const tutar = round2(miktar * birimFiyat);
+
+      stmts.push({
+        sql: `INSERT INTO faturasiz_islem_kalemleri (
+                id, company_id, islem_id, kalem_ref, urun_id, urun_tipi, urun_adi,
+                depo_id, miktar, birim, birim_fiyat, tutar, aciklama
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          uuidv4(), companyId, id, kalemRef, n(k.urunId),
+          String(k.urunTipi || 'STOK').toUpperCase(),
+          n(k.urunAdi), n(k.depoId || b.depoId),
+          miktar, k.birim || 'Adet', birimFiyat, tutar, n(k.aciklama)
+        ]
+      });
+
+      syncItems.push({
+        kalemRef,
+        urunId: k.urunId,
+        urunTipi: k.urunTipi || 'STOK',
+        urunAdi: k.urunAdi,
+        depoId: k.depoId || b.depoId,
+        miktar,
+        birimFiyat,
+        forceStock: true,
+      });
+    }
+
+    await client.batch(stmts, 'write');
+
+    await stockSyncService.syncInvoiceStockMovements(companyId, {
+      faturaId: id,
+      faturaTipi: islemTipi === 'ALIS' ? 'alis' : 'satis',
+      items: syncItems,
+      faturaNo: islemNo,
+      faturaTarihi: tarih,
+      depoId: b.depoId,
+      muhasebeKodu: islemTipi === 'ALIS' ? '153' : undefined,
+      paraBirimi: b.paraBirimi || 'TRY',
+      dovizKuru: Number(b.dovizKuru) || 1,
+      kaynakTipi: 'FATURASIZ',
+    });
 
     res.json({ success: true, id });
   } catch (e) {
@@ -497,6 +666,616 @@ router.delete('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) =>
     res.json({ success: true });
   } catch (e) {
     res.status(400).json({ success: false, message: e.message });
+  }
+});
+
+// ============================================================
+// 10. KÂRLILIK, FIFO PARTİ İZLENEBİLİRLİK VE FIFO STOK DEĞERLEME RAPORLARI
+// ============================================================
+function getPeriodKey(dateStr, donemTipi) {
+  const d = String(dateStr || '').slice(0, 10);
+  if (!d || d.length < 10) return 'Belirsiz';
+  if (donemTipi === 'GUNLUK') return d;
+  if (donemTipi === 'YILLIK') return d.slice(0, 4);
+  if (donemTipi === 'HAFTALIK') {
+    const dt = new Date(d + 'T00:00:00Z');
+    if (isNaN(dt.getTime())) return d.slice(0, 7);
+    const dayNum = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);
+    return `${dt.getUTCFullYear()}-H${String(weekNo).padStart(2, '0')}`;
+  }
+  return d.slice(0, 7); // AYLIK (YYYY-MM)
+}
+
+router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const {
+      startDate,
+      endDate,
+      kapsam = 'FATURALI', // FATURALI | FATURASIZ | BIRLIKTE
+      donemTipi = 'AYLIK', // GUNLUK | HAFTALIK | AYLIK | YILLIK
+      depoId,
+      urunId,
+    } = req.query;
+
+    const includeFaturali = kapsam === 'FATURALI' || kapsam === 'BIRLIKTE';
+    const includeFaturasiz = kapsam === 'FATURASIZ' || kapsam === 'BIRLIKTE';
+
+    const [sfRs, fiRs, movRs, ekRs] = await Promise.all([
+      includeFaturali
+        ? client.execute({
+            sql: `SELECT id, fatura_no, fatura_tarihi, ad, soyad, tc_vkn, matrah, fatura_tipi
+                  FROM satis_faturalari
+                  WHERE company_id = ?
+                    ${startDate ? 'AND fatura_tarihi >= ?' : ''}
+                    ${endDate ? 'AND fatura_tarihi <= ?' : ''}
+                  ORDER BY fatura_tarihi DESC`,
+            args: [companyId, ...(startDate ? [startDate] : []), ...(endDate ? [endDate] : [])],
+          })
+        : Promise.resolve({ rows: [] }),
+      includeFaturasiz
+        ? client.execute({
+            sql: `SELECT id, islem_no, tarih, taraf_adi, toplam_tutar
+                  FROM faturasiz_islemler
+                  WHERE company_id = ? AND islem_tipi = 'SATIS' AND (iptal IS NULL OR iptal = 0)
+                    ${startDate ? 'AND tarih >= ?' : ''}
+                    ${endDate ? 'AND tarih <= ?' : ''}
+                  ORDER BY tarih DESC`,
+            args: [companyId, ...(startDate ? [startDate] : []), ...(endDate ? [endDate] : [])],
+          })
+        : Promise.resolve({ rows: [] }),
+      client.execute({
+        sql: `SELECT sh.id, sh.bagli_fatura_id, sh.urun_id, sh.depo_id, sh.tip, sh.miktar,
+                     sh.birim_fiyat, sh.satis_birim_fiyat, sh.birim_maliyet, sh.maliyet_durumu, sh.kaynak_tipi,
+                     u.urun_adi, u.stok_kodu, COALESCE(u.urun_tipi, 'STOK') as urun_tipi, d.ad as depo_adi
+              FROM stok_hareketler sh
+              LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
+              LEFT JOIN stok_depolar d ON d.id = sh.depo_id AND d.company_id = sh.company_id
+              WHERE sh.company_id = ? AND sh.bagli_fatura_id IS NOT NULL AND (sh.iptal IS NULL OR sh.iptal = 0)`,
+        args: [companyId],
+      }),
+      client.execute({
+        sql: `SELECT fatura_id, hedef_tipi, maliyet_turu, tutar
+              FROM satis_maliyet_kalemleri
+              WHERE company_id = ? AND hedef_tipi IN ('SATIS_FATURA', 'FATURASIZ_SATIS')`,
+        args: [companyId],
+      }),
+    ]);
+
+    const movByDoc = new Map();
+    for (const m of movRs.rows) {
+      const arr = movByDoc.get(m.bagli_fatura_id) || [];
+      arr.push(m);
+      movByDoc.set(m.bagli_fatura_id, arr);
+    }
+
+    const ekByDoc = new Map();
+    for (const e of ekRs.rows) {
+      const arr = ekByDoc.get(e.fatura_id) || [];
+      arr.push(e);
+      ekByDoc.set(e.fatura_id, arr);
+    }
+
+    const rawDocs = [
+      ...sfRs.rows.map((r) => ({
+        id: r.id,
+        kaynakTipi: 'FATURALI',
+        belgeNo: r.fatura_no || '-',
+        tarih: r.fatura_tarihi,
+        musteriAdi: `${r.ad || ''} ${r.soyad || ''}`.trim() || r.tc_vkn || 'Müşteri',
+        tcVkn: r.tc_vkn || '',
+        faturaTipi: r.fatura_tipi || 'SATIS',
+        docNetSatis: round2(Number(r.matrah) || 0),
+      })),
+      ...fiRs.rows.map((r) => ({
+        id: r.id,
+        kaynakTipi: 'FATURASIZ',
+        belgeNo: r.islem_no || '-',
+        tarih: r.tarih,
+        musteriAdi: r.taraf_adi || 'Operasyonel Müşteri',
+        tcVkn: '',
+        faturaTipi: 'SATIS',
+        docNetSatis: round2(Number(r.toplam_tutar) || 0),
+      })),
+    ];
+
+    const periodMap = new Map();
+    const productMap = new Map();
+    const customerMap = new Map();
+    const warehouseMap = new Map();
+    const byDocument = [];
+
+    let totalNetSatis = 0;
+    let totalSmm = 0;
+    let totalHizmet = 0;
+    let totalEk = 0;
+    let belirsizSayisi = 0;
+    let tahminiSayisi = 0;
+
+    for (const doc of rawDocs) {
+      const allDocMovs = movByDoc.get(doc.id) || [];
+      const filteredMovs = allDocMovs.filter((m) => {
+        if (depoId && m.depo_id !== depoId) return false;
+        if (urunId && m.urun_id !== urunId) return false;
+        return true;
+      });
+
+      if ((depoId || urunId) && filteredMovs.length === 0) continue;
+
+      const eks = (depoId || urunId) ? [] : (ekByDoc.get(doc.id) || []);
+      const isIade = doc.faturaTipi === 'IADE';
+      const sign = isIade ? -1 : 1;
+
+      // Net satışı filtre varsa satır oranına göre paylaştır
+      const allMovGross = allDocMovs.reduce(
+        (s, m) => s + (Number(m.miktar) || 0) * (Number(m.satis_birim_fiyat ?? m.birim_fiyat) || 0),
+        0
+      );
+      const filtMovGross = filteredMovs.reduce(
+        (s, m) => s + (Number(m.miktar) || 0) * (Number(m.satis_birim_fiyat ?? m.birim_fiyat) || 0),
+        0
+      );
+      let effectiveNetSatis = doc.docNetSatis;
+      if ((depoId || urunId) && allDocMovs.length > 0) {
+        effectiveNetSatis = allMovGross > 0
+          ? round2(doc.docNetSatis * (filtMovGross / allMovGross))
+          : round2(doc.docNetSatis * (filteredMovs.length / allDocMovs.length));
+      }
+
+      const smm = round2(
+        filteredMovs.reduce((s, m) => s + (Number(m.miktar) || 0) * (Number(m.birim_maliyet) || 0), 0)
+      );
+      let hizmet = 0;
+      let ek = 0;
+      for (const e of eks) {
+        const amt = Number(e.tutar) || 0;
+        if (e.maliyet_turu === 'HIZMET_MALIYETI' || e.maliyet_turu === 'TASERON') hizmet += amt;
+        else ek += amt;
+      }
+      hizmet = round2(hizmet);
+      ek = round2(ek);
+      const toplamMaliyet = round2(smm + hizmet + ek);
+
+      const signedNetSatis = round2(sign * effectiveNetSatis);
+      const signedSmm = round2(sign * smm);
+      const signedHizmet = round2(sign * hizmet);
+      const signedEk = round2(sign * ek);
+      const signedToplamMaliyet = round2(sign * toplamMaliyet);
+      const brutKar = round2(signedNetSatis - signedToplamMaliyet);
+      const karMarji = effectiveNetSatis > 0 ? round2((brutKar / Math.abs(effectiveNetSatis)) * 100) : 0;
+
+      let maliyetDurumu = 'KESIN';
+      if (filteredMovs.length === 0 && eks.length === 0) maliyetDurumu = 'GIRILMEDI';
+      else if (filteredMovs.some((m) => m.maliyet_durumu === 'BELIRSIZ' || m.birim_maliyet === null)) {
+        maliyetDurumu = 'BELIRSIZ';
+        belirsizSayisi++;
+      } else if (filteredMovs.some((m) => m.maliyet_durumu === 'TAHMINI')) {
+        maliyetDurumu = 'TAHMINI';
+        tahminiSayisi++;
+      } else if (filteredMovs.some((m) => m.maliyet_durumu === 'MANUEL')) {
+        maliyetDurumu = 'MANUEL';
+      }
+
+      totalNetSatis = round2(totalNetSatis + signedNetSatis);
+      totalSmm = round2(totalSmm + signedSmm);
+      totalHizmet = round2(totalHizmet + signedHizmet);
+      totalEk = round2(totalEk + signedEk);
+
+      byDocument.push({
+        id: doc.id,
+        kaynakTipi: doc.kaynakTipi,
+        belgeNo: doc.belgeNo,
+        tarih: doc.tarih,
+        musteriAdi: doc.musteriAdi,
+        faturaTipi: doc.faturaTipi,
+        netSatis: signedNetSatis,
+        smmMaliyeti: signedSmm,
+        hizmetMaliyeti: signedHizmet,
+        ekMaliyetToplam: signedEk,
+        toplamMaliyet: signedToplamMaliyet,
+        brutKar,
+        karMarji,
+        maliyetDurumu,
+      });
+
+      // Dönem kırılımı
+      const pKey = getPeriodKey(doc.tarih, donemTipi);
+      const pEntry = periodMap.get(pKey) || {
+        period: pKey,
+        netSatis: 0,
+        smmMaliyeti: 0,
+        hizmetVeEkMaliyet: 0,
+        toplamMaliyet: 0,
+        brutKar: 0,
+        adet: 0,
+      };
+      pEntry.netSatis = round2(pEntry.netSatis + signedNetSatis);
+      pEntry.smmMaliyeti = round2(pEntry.smmMaliyeti + signedSmm);
+      pEntry.hizmetVeEkMaliyet = round2(pEntry.hizmetVeEkMaliyet + signedHizmet + signedEk);
+      pEntry.toplamMaliyet = round2(pEntry.toplamMaliyet + signedToplamMaliyet);
+      pEntry.brutKar = round2(pEntry.brutKar + brutKar);
+      pEntry.adet += 1;
+      periodMap.set(pKey, pEntry);
+
+      // Müşteri kırılımı
+      const cKey = doc.tcVkn || doc.musteriAdi || 'Diğer';
+      const cEntry = customerMap.get(cKey) || {
+        musteriAdi: doc.musteriAdi,
+        tcVkn: doc.tcVkn,
+        faturaSayisi: 0,
+        netSatis: 0,
+        toplamMaliyet: 0,
+        brutKar: 0,
+      };
+      cEntry.faturaSayisi += 1;
+      cEntry.netSatis = round2(cEntry.netSatis + signedNetSatis);
+      cEntry.toplamMaliyet = round2(cEntry.toplamMaliyet + signedToplamMaliyet);
+      cEntry.brutKar = round2(cEntry.brutKar + brutKar);
+      customerMap.set(cKey, cEntry);
+
+      // Ürün ve Depo kırılımı
+      for (const m of filteredMovs) {
+        const qty = Number(m.miktar) || 0;
+        const lineGross = qty * (Number(m.satis_birim_fiyat ?? m.birim_fiyat) || 0);
+        const lineShare = filtMovGross > 0
+          ? effectiveNetSatis * (lineGross / filtMovGross)
+          : effectiveNetSatis / filteredMovs.length;
+        const lineNetRev = round2(sign * lineShare);
+        const lineCost = round2(sign * qty * (Number(m.birim_maliyet) || 0));
+
+        const uKey = m.urun_id || 'BILINMEYEN';
+        const uEntry = productMap.get(uKey) || {
+          urunId: m.urun_id,
+          urunAdi: m.urun_adi || 'Ürün',
+          stokKodu: m.stok_kodu || '',
+          urunTipi: m.urun_tipi || 'STOK',
+          miktar: 0,
+          netSatis: 0,
+          smmMaliyeti: 0,
+          brutKar: 0,
+        };
+        uEntry.miktar = round2(uEntry.miktar + sign * qty);
+        uEntry.netSatis = round2(uEntry.netSatis + lineNetRev);
+        uEntry.smmMaliyeti = round2(uEntry.smmMaliyeti + lineCost);
+        uEntry.brutKar = round2(uEntry.netSatis - uEntry.smmMaliyeti);
+        productMap.set(uKey, uEntry);
+
+        const dKey = m.depo_id || 'VARSAYILAN';
+        const dEntry = warehouseMap.get(dKey) || {
+          depoId: m.depo_id,
+          depoAdi: m.depo_adi || 'Varsayılan Depo',
+          miktar: 0,
+          netSatis: 0,
+          smmMaliyeti: 0,
+          brutKar: 0,
+        };
+        dEntry.miktar = round2(dEntry.miktar + sign * qty);
+        dEntry.netSatis = round2(dEntry.netSatis + lineNetRev);
+        dEntry.smmMaliyeti = round2(dEntry.smmMaliyeti + lineCost);
+        dEntry.brutKar = round2(dEntry.netSatis - dEntry.smmMaliyeti);
+        warehouseMap.set(dKey, dEntry);
+      }
+    }
+
+    const toplamMaliyetAll = round2(totalSmm + totalHizmet + totalEk);
+    const toplamBrutKar = round2(totalNetSatis - toplamMaliyetAll);
+    const toplamKarMarji = totalNetSatis > 0 ? round2((toplamBrutKar / totalNetSatis) * 100) : 0;
+
+    const addMargin = (arr) =>
+      arr.map((x) => ({
+        ...x,
+        karMarji: x.netSatis > 0 ? round2((x.brutKar / x.netSatis) * 100) : 0,
+      }));
+
+    res.json({
+      success: true,
+      data: {
+        summary: {
+          netSatis: totalNetSatis,
+          smmMaliyeti: totalSmm,
+          hizmetMaliyeti: totalHizmet,
+          ekMaliyetToplam: totalEk,
+          toplamMaliyet: toplamMaliyetAll,
+          brutKar: toplamBrutKar,
+          karMarji: toplamKarMarji,
+          islemSayisi: byDocument.length,
+          belirsizSayisi,
+          tahminiSayisi,
+        },
+        byPeriod: addMargin(Array.from(periodMap.values()).sort((a, b) => b.period.localeCompare(a.period))),
+        byProduct: addMargin(Array.from(productMap.values()).sort((a, b) => b.brutKar - a.brutKar)),
+        byCustomer: addMargin(Array.from(customerMap.values()).sort((a, b) => b.brutKar - a.brutKar)),
+        byWarehouse: addMargin(Array.from(warehouseMap.values()).sort((a, b) => b.brutKar - a.brutKar)),
+        byDocument,
+      },
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+router.get('/api/stok/rapor/fifo-partiler', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const { urunId, depoId, durum = 'TUMU', kaynak = 'TUMU' } = req.query;
+
+    let sql = `
+      SELECT sh.id as giris_hareket_id, sh.urun_id, sh.depo_id, sh.tip, sh.miktar,
+             sh.birim_fiyat, sh.birim_maliyet, sh.tarih, sh.referans_no, sh.kaynak_tipi,
+             sh.bagli_fatura_id, sh.created_at,
+             u.urun_adi, u.stok_kodu, u.birim,
+             d.ad as depo_adi,
+             af.fatura_no as alis_fatura_no, af.tedarikci_adi,
+             fi.islem_no as faturasiz_no, fi.taraf_adi as faturasiz_taraf
+      FROM stok_hareketler sh
+      JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
+      LEFT JOIN stok_depolar d ON d.id = sh.depo_id AND d.company_id = sh.company_id
+      LEFT JOIN alis_faturalari af ON af.id = sh.bagli_fatura_id AND af.company_id = sh.company_id
+      LEFT JOIN faturasiz_islemler fi ON fi.id = sh.bagli_fatura_id AND fi.company_id = sh.company_id
+      WHERE sh.company_id = ?
+        AND (sh.iptal IS NULL OR sh.iptal = 0)
+        AND COALESCE(u.urun_tipi, 'STOK') = 'STOK'
+        AND sh.tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS')
+    `;
+    const args = [companyId];
+    if (urunId) {
+      sql += ' AND sh.urun_id = ?';
+      args.push(urunId);
+    }
+    if (depoId) {
+      sql += ' AND sh.depo_id = ?';
+      args.push(depoId);
+    }
+    if (kaynak === 'FATURALI') {
+      sql += " AND COALESCE(sh.kaynak_tipi, 'FATURA') != 'FATURASIZ'";
+    } else if (kaynak === 'FATURASIZ') {
+      sql += " AND sh.kaynak_tipi = 'FATURASIZ'";
+    }
+    sql += ' ORDER BY sh.tarih DESC, sh.created_at DESC';
+
+    const [lotRs, allocRs] = await Promise.all([
+      client.execute({ sql, args }),
+      client.execute({
+        sql: `SELECT t.giris_hareket_id, t.cikis_hareket_id, t.miktar, t.birim_maliyet, t.toplam_maliyet, t.tahsis_tipi,
+                     sh_out.tarih as satis_tarihi, sh_out.kaynak_tipi as satis_kaynak,
+                     sf.fatura_no as satis_fatura_no, sf.ad as musteri_ad, sf.soyad as musteri_soyad,
+                     fi.islem_no as faturasiz_satis_no, fi.taraf_adi as faturasiz_musteri
+              FROM stok_lot_tahsisleri t
+              JOIN stok_hareketler sh_out ON sh_out.id = t.cikis_hareket_id AND sh_out.company_id = t.company_id
+              LEFT JOIN satis_faturalari sf ON sf.id = sh_out.bagli_fatura_id AND sf.company_id = t.company_id
+              LEFT JOIN faturasiz_islemler fi ON fi.id = sh_out.bagli_fatura_id AND fi.company_id = t.company_id
+              WHERE t.company_id = ? AND (t.iptal IS NULL OR t.iptal = 0) AND t.giris_hareket_id IS NOT NULL`,
+        args: [companyId],
+      }),
+    ]);
+
+    const allocByLot = new Map();
+    for (const a of allocRs.rows) {
+      const arr = allocByLot.get(a.giris_hareket_id) || [];
+      arr.push({
+        cikisHareketId: a.cikis_hareket_id,
+        miktar: Number(a.miktar) || 0,
+        birimMaliyet: Number(a.birim_maliyet) || 0,
+        toplamMaliyet: Number(a.toplam_maliyet) || 0,
+        tahsisTipi: a.tahsis_tipi,
+        satisTarihi: a.satis_tarihi,
+        belgeNo: a.satis_fatura_no || a.faturasiz_satis_no || '-',
+        musteriAdi:
+          `${a.musteri_ad || ''} ${a.musteri_soyad || ''}`.trim() ||
+          a.faturasiz_musteri ||
+          '-',
+        kaynak: a.satis_kaynak || 'FATURA',
+      });
+      allocByLot.set(a.giris_hareket_id, arr);
+    }
+
+    let acikPartiSayisi = 0;
+    let toplamGirisMiktar = 0;
+    let toplamKalanMiktar = 0;
+    let toplamAcikStokDegeri = 0;
+
+    const lots = [];
+    for (const r of lotRs.rows) {
+      const tuketimler = allocByLot.get(r.giris_hareket_id) || [];
+      const ilkMiktar = Number(r.miktar) || 0;
+      const kullanilanMiktar = round2(tuketimler.reduce((s, t) => s + t.miktar, 0));
+      const kalanMiktar = Math.max(0, round2(ilkMiktar - kullanilanMiktar));
+      const birimMaliyet = Number(r.birim_maliyet ?? r.birim_fiyat) || 0;
+      const kalanDeger = round2(kalanMiktar * birimMaliyet);
+
+      if (durum === 'ACIK' && kalanMiktar <= 0.0001) continue;
+      if (durum === 'KAPALI' && kalanMiktar > 0.0001) continue;
+
+      if (kalanMiktar > 0.0001) acikPartiSayisi++;
+      toplamGirisMiktar = round2(toplamGirisMiktar + ilkMiktar);
+      toplamKalanMiktar = round2(toplamKalanMiktar + kalanMiktar);
+      toplamAcikStokDegeri = round2(toplamAcikStokDegeri + kalanDeger);
+
+      lots.push({
+        girisHareketId: r.giris_hareket_id,
+        tarih: r.tarih,
+        tip: r.tip,
+        kaynakTipi: r.kaynak_tipi || 'FATURA',
+        belgeNo: r.alis_fatura_no || r.faturasiz_no || r.referans_no || r.tip,
+        tedarikciAdi: r.tedarikci_adi || r.faturasiz_taraf || '-',
+        urunId: r.urun_id,
+        urunAdi: r.urun_adi,
+        stokKodu: r.stok_kodu || '',
+        birim: r.birim || 'Adet',
+        depoId: r.depo_id,
+        depoAdi: r.depo_adi || 'Varsayılan Depo',
+        ilkMiktar,
+        kullanilanMiktar,
+        kalanMiktar,
+        birimMaliyet,
+        kalanDeger,
+        tuketimler,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        summary: {
+          toplamPartiSayisi: lots.length,
+          acikPartiSayisi,
+          toplamGirisMiktar,
+          toplamKalanMiktar,
+          toplamAcikStokDegeri,
+        },
+        lots,
+      },
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const { depoId } = req.query;
+
+    const [urunRs, movRs, allocRs] = await Promise.all([
+      client.execute({
+        sql: `SELECT id, stok_kodu, urun_adi, kategori, birim, COALESCE(urun_tipi, 'STOK') as urun_tipi
+              FROM stok_urunler
+              WHERE company_id = ? AND COALESCE(urun_tipi, 'STOK') = 'STOK'
+              ORDER BY urun_adi ASC`,
+        args: [companyId],
+      }),
+      client.execute({
+        sql: `SELECT sh.id, sh.urun_id, sh.depo_id, sh.tip, sh.miktar, sh.birim_fiyat, sh.birim_maliyet, sh.tarih,
+                     d.ad as depo_adi
+              FROM stok_hareketler sh
+              LEFT JOIN stok_depolar d ON d.id = sh.depo_id AND d.company_id = sh.company_id
+              WHERE sh.company_id = ? AND (sh.iptal IS NULL OR sh.iptal = 0)
+                ${depoId ? 'AND sh.depo_id = ?' : ''}
+              ORDER BY sh.tarih ASC, sh.created_at ASC`,
+        args: [companyId, ...(depoId ? [depoId] : [])],
+      }),
+      client.execute({
+        sql: `SELECT giris_hareket_id, SUM(miktar) as tuketilen
+              FROM stok_lot_tahsisleri
+              WHERE company_id = ? AND (iptal IS NULL OR iptal = 0) AND giris_hareket_id IS NOT NULL
+              GROUP BY giris_hareket_id`,
+        args: [companyId],
+      }),
+    ]);
+
+    const usedByLot = new Map();
+    for (const a of allocRs.rows) {
+      usedByLot.set(a.giris_hareket_id, Number(a.tuketilen) || 0);
+    }
+
+    const inboundSet = new Set(['GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS']);
+    const outboundSet = new Set(['CIKIS', 'TRANSFER_CIKIS', 'SAYIM_CIKIS']);
+
+    const prodStats = new Map();
+    for (const u of urunRs.rows) {
+      prodStats.set(u.id, {
+        urunId: u.id,
+        stokKodu: u.stok_kodu || '',
+        urunAdi: u.urun_adi,
+        kategori: u.kategori || 'Genel',
+        birim: u.birim || 'Adet',
+        mevcutFizikselStok: 0,
+        acikPartiMiktari: 0,
+        fifoToplamDeger: 0,
+        ortFifoBirimMaliyet: 0,
+        enEskiPartiTarihi: null,
+        enYeniBirimMaliyet: 0,
+        acikPartiSayisi: 0,
+      });
+    }
+
+    const warehouseStats = new Map();
+
+    for (const m of movRs.rows) {
+      const ps = prodStats.get(m.urun_id);
+      if (!ps) continue;
+      const qty = Number(m.miktar) || 0;
+
+      if (inboundSet.has(m.tip)) {
+        ps.mevcutFizikselStok = round2(ps.mevcutFizikselStok + qty);
+        const used = usedByLot.get(m.id) || 0;
+        const rem = Math.max(0, round2(qty - used));
+        const unitCost = Number(m.birim_maliyet ?? m.birim_fiyat) || 0;
+        ps.enYeniBirimMaliyet = unitCost;
+
+        if (rem > 0.0001) {
+          const val = round2(rem * unitCost);
+          ps.acikPartiMiktari = round2(ps.acikPartiMiktari + rem);
+          ps.fifoToplamDeger = round2(ps.fifoToplamDeger + val);
+          ps.acikPartiSayisi += 1;
+          if (!ps.enEskiPartiTarihi || (m.tarih && m.tarih < ps.enEskiPartiTarihi)) {
+            ps.enEskiPartiTarihi = m.tarih;
+          }
+
+          const dKey = m.depo_id || 'VARSAYILAN';
+          const ws = warehouseStats.get(dKey) || {
+            depoId: m.depo_id,
+            depoAdi: m.depo_adi || 'Varsayılan Depo',
+            urunSet: new Set(),
+            toplamMiktar: 0,
+            fifoToplamDeger: 0,
+          };
+          ws.urunSet.add(m.urun_id);
+          ws.toplamMiktar = round2(ws.toplamMiktar + rem);
+          ws.fifoToplamDeger = round2(ws.fifoToplamDeger + val);
+          warehouseStats.set(dKey, ws);
+        }
+      } else if (outboundSet.has(m.tip)) {
+        ps.mevcutFizikselStok = round2(ps.mevcutFizikselStok - qty);
+      }
+    }
+
+    let totalFifoValue = 0;
+    let totalOpenQty = 0;
+    let negativeStockCount = 0;
+
+    const byProduct = [];
+    for (const ps of prodStats.values()) {
+      if (ps.mevcutFizikselStok < -0.0001) negativeStockCount++;
+      ps.ortFifoBirimMaliyet = ps.acikPartiMiktari > 0
+        ? Math.round((ps.fifoToplamDeger / ps.acikPartiMiktari) * 10000) / 10000
+        : ps.enYeniBirimMaliyet;
+      totalFifoValue = round2(totalFifoValue + ps.fifoToplamDeger);
+      totalOpenQty = round2(totalOpenQty + ps.acikPartiMiktari);
+      if (ps.mevcutFizikselStok !== 0 || ps.acikPartiMiktari > 0) {
+        byProduct.push(ps);
+      }
+    }
+    byProduct.sort((a, b) => b.fifoToplamDeger - a.fifoToplamDeger);
+
+    const byWarehouse = Array.from(warehouseStats.values())
+      .map((w) => ({
+        depoId: w.depoId,
+        depoAdi: w.depoAdi,
+        urunCesidi: w.urunSet.size,
+        toplamMiktar: w.toplamMiktar,
+        fifoToplamDeger: w.fifoToplamDeger,
+      }))
+      .sort((a, b) => b.fifoToplamDeger - a.fifoToplamDeger);
+
+    res.json({
+      success: true,
+      data: {
+        summary: {
+          totalFifoValue,
+          totalOpenQty,
+          productCount: byProduct.length,
+          negativeStockCount,
+        },
+        byProduct,
+        byWarehouse,
+      },
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
   }
 });
 
