@@ -27,12 +27,15 @@ import { toast } from 'sonner';
 import { Loader2, RefreshCw } from 'lucide-react';
 
 const urunSchema = z.object({
-  stokKodu: z.string().min(1, 'Stok kodu zorunludur'),
+  urunTipi: z.enum(['STOK', 'HIZMET']).default('STOK'),
+  stokKodu: z.string().min(1, 'Stok/Hizmet kodu zorunludur'),
   barkod: z.string().optional().or(z.literal('')),
-  urunAdi: z.string().min(2, 'Ürün adı en az 2 karakter olmalıdır'),
+  urunAdi: z.string().min(2, 'Ad en az 2 karakter olmalıdır'),
   kategoriId: z.string().optional().nullable().or(z.literal('')),
   anaBirim: z.string().min(1, 'Birim seçiniz'),
+  birimCarpani: z.coerce.number().min(0.0001, 'Çarpan 0\'dan büyük olmalıdır').default(1),
   minimumStok: z.coerce.number().min(0, 'Minimum stok 0 veya daha fazla olmalıdır'),
+  birimFiyat: z.coerce.number().min(0).default(0),
   aktif: z.boolean().default(true),
   aciklama: z.string().optional().or(z.literal('')),
 });
@@ -52,12 +55,15 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
   const form = useForm<UrunFormValues>({
     resolver: zodResolver(urunSchema) as Resolver<UrunFormValues>,
     defaultValues: {
+      urunTipi: 'STOK',
       stokKodu: '',
       barkod: '',
       urunAdi: '',
       kategoriId: '',
       anaBirim: 'Adet',
+      birimCarpani: 1,
       minimumStok: 0,
+      birimFiyat: 0,
       aktif: true,
       aciklama: '',
     },
@@ -66,12 +72,15 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
   useEffect(() => {
     if (editingUrun) {
       form.reset({
+        urunTipi: editingUrun.urunTipi === 'HIZMET' ? 'HIZMET' : 'STOK',
         stokKodu: editingUrun.stokKodu,
         barkod: editingUrun.barkod || '',
         urunAdi: editingUrun.urunAdi,
         kategoriId: editingUrun.kategoriId || '',
         anaBirim: editingUrun.anaBirim,
+        birimCarpani: editingUrun.birimCarpani || 1,
         minimumStok: editingUrun.minimumStok,
+        birimFiyat: editingUrun.birimFiyat || 0,
         aktif: editingUrun.aktif,
         aciklama: editingUrun.aciklama || '',
       });
@@ -80,12 +89,15 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
       const year = new Date().getFullYear();
       const randomId = Math.floor(1000 + Math.random() * 9000);
       form.reset({
+        urunTipi: 'STOK',
         stokKodu: `STK-${year}-${randomId}`,
         barkod: '',
         urunAdi: '',
         kategoriId: '',
         anaBirim: 'Adet',
+        birimCarpani: 1,
         minimumStok: 0,
+        birimFiyat: 0,
         aktif: true,
         aciklama: '',
       });
@@ -123,6 +135,38 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
         </DialogHeader>
 
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 py-4">
+          <div className="space-y-1.5">
+            <Label>Kart Tipi</Label>
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+              {(['STOK', 'HIZMET'] as const).map((tip) => (
+                <button
+                  key={tip}
+                  type="button"
+                  onClick={() => {
+                    form.setValue('urunTipi', tip);
+                    if (!editingUrun) {
+                      const curCode = form.getValues('stokKodu') || '';
+                      if (tip === 'HIZMET' && curCode.startsWith('STK-')) {
+                        form.setValue('stokKodu', curCode.replace(/^STK-/, 'HZM-'));
+                      } else if (tip === 'STOK' && curCode.startsWith('HZM-')) {
+                        form.setValue('stokKodu', curCode.replace(/^HZM-/, 'STK-'));
+                      }
+                    }
+                  }}
+                  className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-all ${
+                    form.watch('urunTipi') === tip
+                      ? tip === 'HIZMET'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tip === 'STOK' ? '📦 Stoklu Ürün (FIFO Parti Takibi)' : '🛠️ Hizmet Kartı (Stoktan Düşmez)'}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="stokKodu">Stok Kodu</Label>
@@ -191,10 +235,17 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-3 gap-4">
+            {form.watch('urunTipi') !== 'HIZMET' && (
+              <div className="space-y-2">
+                <Label htmlFor="minimumStok">Minimum Stok</Label>
+                <Input type="number" id="minimumStok" {...form.register('minimumStok')} />
+              </div>
+            )}
+
             <div className="space-y-2">
-              <Label htmlFor="minimumStok">Minimum Stok Seviyesi</Label>
-              <Input type="number" id="minimumStok" {...form.register('minimumStok')} />
+              <Label htmlFor="birimFiyat">Varsayılan Satış Fiyatı</Label>
+              <Input type="number" step="0.01" id="birimFiyat" {...form.register('birimFiyat')} />
             </div>
 
             <div className="flex items-center gap-2 pt-8">
@@ -203,7 +254,7 @@ export const UrunForm: React.FC<UrunFormProps> = ({ isOpen, onClose, editingUrun
                 checked={form.watch('aktif')} 
                 onCheckedChange={(val) => form.setValue('aktif', val)} 
               />
-              <Label htmlFor="aktif">Ürün Satışa Aktif</Label>
+              <Label htmlFor="aktif">Satışa Aktif</Label>
             </div>
           </div>
 

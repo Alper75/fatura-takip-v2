@@ -106,6 +106,10 @@ export function useFaturalar({
     try {
       const bodyToSend = {
         ...yeniFatura,
+        faturaTipi: pre.faturaTipi || 'SATIS',
+        iadeEdilenFaturaId: pre.iadeEdilenFaturaId || null,
+        paraBirimi: pre.paraBirimi || 'TRY',
+        dovizKuru: Number(pre.dovizKuru) || 1,
         stokKalemleri: pre.stokKalemleri || [],
         urunId: formData.urunId,
         depoId: formData.depoId
@@ -132,20 +136,21 @@ export function useFaturalar({
       try { await apiFetch('/api/cari-hareketler', { method: 'POST', body: JSON.stringify(yeniHareket) }); }
       catch (e) { console.error('Cari hareket eklenemedi:', e); }
     }
+    return yeniFatura.id;
   }, []);
 
   const updateSatisFatura = useCallback(async (id: string, formData: SatisFaturaFormData) => {
     const pre = formData as any;
     const hesaplanan = (pre.matrah !== undefined && pre.matrah !== null && pre.matrah > 0)
       ? {
-          matrah: pre.matrah,
-          kdvTutari: pre.kdvTutari,
-          tevkifatTutari: pre.tevkifatTutari || 0,
-          stopajTutari: pre.stopajTutari || 0,
-          toplamNet: pre.alinanUcretNet > 0
-            ? pre.alinanUcretNet
-            : (pre.matrah + (pre.kdvTutari || 0) - (pre.tevkifatTutari || 0) - (pre.stopajTutari || 0))
-        }
+        matrah: pre.matrah,
+        kdvTutari: pre.kdvTutari,
+        tevkifatTutari: pre.tevkifatTutari || 0,
+        stopajTutari: pre.stopajTutari || 0,
+        toplamNet: pre.alinanUcretNet > 0
+          ? pre.alinanUcretNet
+          : (pre.matrah + (pre.kdvTutari || 0) - (pre.tevkifatTutari || 0) - (pre.stopajTutari || 0))
+      }
       : calculateSatisFatura(formData);
     const finalAlinanUcret = pre.alinanUcretNet > 0
       ? pre.alinanUcretNet
@@ -193,6 +198,10 @@ export function useFaturalar({
           muhasebeKodu: formData.muhasebeKodu,
           faturaTarihi: formData.faturaTarihi, cariId: formData.cariId || null,
           vadeTarihi: formData.vadeTarihi, aciklama: formData.aciklama,
+          faturaTipi: pre.faturaTipi || undefined,
+          iadeEdilenFaturaId: pre.iadeEdilenFaturaId !== undefined ? pre.iadeEdilenFaturaId : undefined,
+          paraBirimi: pre.paraBirimi || undefined,
+          dovizKuru: pre.dovizKuru || undefined,
           stokKalemleri: pre.stokKalemleri || [],
           urunId: formData.urunId,
           depoId: formData.depoId
@@ -304,14 +313,14 @@ export function useFaturalar({
     const hesaplanan = (pre.matrah !== undefined && pre.matrah !== null && pre.matrah > 0)
       ? { matrah: pre.matrah, kdvTutari: pre.kdvTutari, tevkifatTutari: pre.tevkifatTutari, stopajTutari: pre.stopajTutari }
       : (formData.toplamTutar !== undefined ? calculateAlisFatura(formData) : {
-          matrah: existing?.matrah || 0,
-          kdvTutari: existing?.kdvTutari || 0,
-          tevkifatTutari: existing?.tevkifatTutari || 0,
-          stopajTutari: existing?.stopajTutari || 0
-        });
+        matrah: existing?.matrah || 0,
+        kdvTutari: existing?.kdvTutari || 0,
+        tevkifatTutari: existing?.tevkifatTutari || 0,
+        stopajTutari: existing?.stopajTutari || 0
+      });
 
-    const toplamTutarFinal = pre.toplamTutarNet > 0 
-      ? pre.toplamTutarNet 
+    const toplamTutarFinal = pre.toplamTutarNet > 0
+      ? pre.toplamTutarNet
       : (formData.toplamTutar !== undefined ? (parseFloat(formData.toplamTutar) || 0) : (existing?.toplamTutar || 0));
 
     const mergedFatura = {

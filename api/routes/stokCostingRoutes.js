@@ -25,6 +25,26 @@ router.get('/api/stok/partiler/:urunId', authMiddleware, async (req, res) => {
   }
 });
 
+// Faturaya bağlı aktif stok hareketlerini (kalem_ref ve maliyet bilgileriyle) getir
+router.get('/api/stok/fatura-hareketleri/:faturaId', authMiddleware, async (req, res) => {
+  try {
+    const rs = await client.execute({
+      sql: `SELECT sh.id, sh.kalem_ref as kalemRef, sh.urun_id as urunId, sh.depo_id as depoId,
+                   sh.tip, sh.miktar, sh.birim_fiyat as birimFiyat, sh.birim_maliyet as birimMaliyet,
+                   sh.satis_birim_fiyat as satisBirimFiyat, sh.maliyet_durumu as maliyetDurumu,
+                   u.urun_adi as urunAdi, u.stok_kodu as stokKodu, COALESCE(u.urun_tipi, 'STOK') as urunTipi
+            FROM stok_hareketler sh
+            LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
+            WHERE sh.company_id = ? AND sh.bagli_fatura_id = ? AND (sh.iptal IS NULL OR sh.iptal = 0)
+            ORDER BY sh.created_at ASC`,
+      args: [req.user.companyId, req.params.faturaId]
+    });
+    res.json({ success: true, data: rs.rows });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
 // ============================================================
 // 2. PARTİ TAHSİS DETAYLARI (Fatura / Çıkış Hareketi / Giriş Partisi Bazında)
 // ============================================================

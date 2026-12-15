@@ -1,17 +1,21 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useApp } from '@/context/AppContext';
-import { Plus, Trash2, FileText, CheckCircle2, Save, X, Banknote, Sparkles, Loader2 } from 'lucide-react';
+import { Plus, Trash2, FileText, CheckCircle2, Save, X, Banknote, Sparkles, Loader2, Layers, TrendingUp, Wrench, AlertTriangle } from 'lucide-react';
 import { LucaAccountSelect } from '@/components/LucaAccountSelect';
+import { PartiSecimModal, type ManualCostOverride } from '@/components/PartiSecimModal';
 import type { SatisFaturaFormData } from '@/types';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { useUrunler } from '@/modules/stok/hooks/useStokQuery';
+import { useQueryClient } from '@tanstack/react-query';
+import { useUrunler, useDepolar, STOK_KEYS } from '@/modules/stok/hooks/useStokQuery';
+import type { IStokParti, MaliyetDurumu, UrunTipi } from '@/modules/stok/types/stok.types';
 
 const KDV_ORANLARI = ['0', '1', '8', '10', '18', '20'];
 const TEVKIFAT_ORANLARI = ['0', '2/10', '3/10', '4/10', '5/10', '7/10', '9/10', '10/10'];
@@ -34,18 +38,54 @@ const INITIAL_FORM: SatisFaturaFormData = {
 
 type StokKalemi = {
   id: string;
+  hareketId?: string;
+  kalemRef: string;
   urunId: string;
+  urunTipi?: UrunTipi;
+  depoId?: string;
+  birim?: string;
   miktar: number;
   birimFiyat: number;
   urunAdi?: string;
+  birimMaliyet?: number | null;
+  maliyetDurumu?: MaliyetDurumu;
+  manualOverride?: ManualCostOverride | null;
+};
+
+type EkMaliyetTuru = 'HIZMET_MALIYETI' | 'TASERON' | 'NAKLIYE' | 'KOMISYON' | 'MONTAJ' | 'PAKETLEME' | 'KURULUM' | 'DIGER';
+
+type EkMaliyetKalemi = {
+  id: string;
+  persistedId?: string;
+  maliyetTuru: EkMaliyetTuru;
+  tutar: number;
+  aciklama: string;
+  tarih: string;
+  bagliAlisFaturaId?: string;
+  belgeli: boolean;
+};
+
+const EK_MALIYET_LABELS: Record<EkMaliyetTuru, string> = {
+  HIZMET_MALIYETI: 'Hizmet Maliyeti',
+  TASERON: 'Taşeron Hizmeti',
+  NAKLIYE: 'Nakliye / Kargo',
+  KOMISYON: 'Satış Komisyonu',
+  MONTAJ: 'Montaj',
+  PAKETLEME: 'Paketleme',
+  KURULUM: 'Kurulum',
+  DIGER: 'Diğer Doğrudan Gider',
 };
 
 type FormEntry = {
   id: number;
   data: SatisFaturaFormData;
+  faturaTipi?: 'SATIS' | 'IADE';
+  iadeEdilenFaturaId?: string;
   tutarTuru: 'dahil' | 'haric';
   errors: Partial<Record<keyof SatisFaturaFormData, string>>;
   stokKalemleri: StokKalemi[];
+  ekMaliyetler?: EkMaliyetKalemi[];
+  removedEkMaliyetIds?: string[];
 };
 
 type UploadedFile = {
@@ -55,8 +95,42 @@ type UploadedFile = {
 };
 
 export function SatisFaturaDrawer() {
-  const { isSatisDrawerOpen, closeSatisDrawer, addSatisFatura, updateSatisFatura, cariler, satisInitialData, lucaAccounts, isIsletmeDefteri, apiFetch } = useApp();
+  const {
+    isSatisDrawerOpen,
+    closeSatisDrawer,
+    addSatisFatura,
+    updateSatisFatura,
+    cariler,
+    satisInitialData,
+    satisFaturalari,
+    alisFaturalari,
+    fetchSatisFaturalari,
+    lucaAccounts,
+    isIsletmeDefteri,
+    apiFetch
+  } = useApp();
+  const queryClient = useQueryClient();
   const { data: urunler } = useUrunler();
+  const { data: depolar = [] } = useDepolar();
+
+  const defaultDepoId = depolar.find((d) => d.varsayilan)?.id || depolar[0]?.id || '';
+
+  // Ürün bazlı açık alış partileri önbelleği (Canlı FIFO maliyet simülasyonu için)
+  const [lotsCache, setLotsCache] = useState<Record<string, IStokParti[]>>({});
+  const [partiModalTarget, setPartiModalTarget] = useState<{
+    formId: number;
+    kalem: StokKalemi;
+  } | null>(null);
+
+  const ensureLotsLoaded = useCallback(async (uId: string) => {
+    if (!uId || uId === 'yok') return;
+    try {
+      const res = await apiFetch(`/api/stok/partiler/${uId}`);
+      if (res?.success && Array.isArray(res.data)) {
+        setLotsCache((prev) => ({ ...prev, [uId]: res.data }));
+      }
+    } catch {}
+  }, [apiFetch]);
 
   useEffect(() => {
     if (isSatisDrawerOpen && satisInitialData) {
@@ -72,36 +146,83 @@ export function SatisFaturaDrawer() {
         }
       }
       
-      // Stok kalemlerini hazırla
+      // Stok kalemlerini hazırla (kalemRef ve hareketId korunur!)
       let initialStokKalemleri: StokKalemi[] = [];
       const initData = satisInitialData as any;
       if (initData.stokKalemleri && initData.stokKalemleri.length > 0) {
-        initialStokKalemleri = initData.stokKalemleri.map((sk: any) => ({
-          id: sk.id || ('sk' + Date.now() + Math.random().toString(36).slice(2)),
-          urunId: sk.urunId || sk.urun_id || '',
-          miktar: sk.miktar || 1,
-          birimFiyat: sk.birimFiyat || sk.birim_fiyat || 0,
-          urunAdi: sk.urunAdi || sk.urun_adi || '',
-        }));
+        initialStokKalemleri = initData.stokKalemleri.map((sk: any, idx: number) => {
+          const uId = sk.urunId || sk.urun_id || '';
+          const matchedUrun = urunler?.find((u) => u.id === uId);
+          return {
+            id: sk.id || ('sk' + Date.now() + Math.random().toString(36).slice(2)),
+            hareketId: sk.hareketId || sk.id || undefined,
+            kalemRef: sk.kalemRef || sk.kalem_ref || `${initData.id || 'draft'}:L${idx + 1}`,
+            urunId: uId,
+            urunTipi: sk.urunTipi || matchedUrun?.urunTipi || 'STOK',
+            depoId: sk.depoId || sk.depo_id || initData.depoId || defaultDepoId,
+            birim: matchedUrun?.anaBirim || 'Adet',
+            miktar: Number(sk.miktar) || 1,
+            birimFiyat: Number(sk.satisBirimFiyat ?? sk.birimFiyat ?? sk.birim_fiyat) || 0,
+            urunAdi: sk.urunAdi || sk.urun_adi || matchedUrun?.urunAdi || '',
+            birimMaliyet: sk.birimMaliyet !== undefined ? sk.birimMaliyet : null,
+            maliyetDurumu: sk.maliyetDurumu || 'KESIN',
+            manualOverride: null,
+          };
+        });
       } else if (mergedData.urunId && mergedData.urunId !== 'yok') {
-        // Tek ürün varsa stok kalemine dönüştür
         const urun = urunler?.find(u => u.id === mergedData.urunId);
         initialStokKalemleri = [{
           id: 'sk' + Date.now(),
+          kalemRef: `${initData.id || 'draft'}:L1`,
           urunId: mergedData.urunId,
+          urunTipi: urun?.urunTipi || 'STOK',
+          depoId: (mergedData as any).depoId || defaultDepoId,
+          birim: urun?.anaBirim || 'Adet',
           miktar: 1,
           birimFiyat: urun?.birimFiyat || 0,
           urunAdi: urun?.urunAdi || '',
         }];
       }
-      
+
+      initialStokKalemleri.forEach((sk) => {
+        if (sk.urunId) void ensureLotsLoaded(sk.urunId);
+      });
+
+      const entryId = Date.now();
       setForms([{
-        id: Date.now(),
+        id: entryId,
         data: mergedData,
+        faturaTipi: initData.faturaTipi === 'IADE' ? 'IADE' : 'SATIS',
+        iadeEdilenFaturaId: initData.iadeEdilenFaturaId || '',
         tutarTuru: 'dahil',
         errors: {},
         stokKalemleri: initialStokKalemleri,
+        ekMaliyetler: [],
+        removedEkMaliyetIds: [],
       }]);
+
+      // Kayıtlı faturaysa mevcut hizmet/ek maliyetlerini yükle
+      if (initData.id) {
+        apiFetch(`/api/stok/ek-maliyetler?faturaId=${initData.id}&hedefTipi=SATIS_FATURA`)
+          .then((res: any) => {
+            if (res?.success && Array.isArray(res.data)) {
+              const loaded: EkMaliyetKalemi[] = res.data.map((m: any) => ({
+                id: m.id,
+                persistedId: m.id,
+                maliyetTuru: (m.maliyet_turu || 'HIZMET_MALIYETI') as EkMaliyetTuru,
+                tutar: Number(m.tutar) || 0,
+                aciklama: m.aciklama || '',
+                tarih: m.tarih || mergedData.faturaTarihi,
+                bagliAlisFaturaId: m.bagli_alis_fatura_id || '',
+                belgeli: m.belgeli !== 0 && m.belgeli !== false,
+              }));
+              setForms((prev) =>
+                prev.map((fp) => (fp.id === entryId ? { ...fp, ekMaliyetler: loaded } : fp))
+              );
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, [isSatisDrawerOpen, satisInitialData, cariler]);
 
@@ -216,27 +337,94 @@ export function SatisFaturaDrawer() {
       try {
         for (const f of forms) {
           const hes = getHesaplanan(f);
-          const dataToSave = {
+          const existingId = (f.data as any).id;
+          const targetFaturaId = existingId || ('s' + Date.now().toString() + Math.random().toString(36).slice(2, 7));
+          const validKalemler = f.stokKalemleri
+            .filter(sk => sk.urunId && sk.urunId !== 'yok')
+            .map((sk, idx) => ({
+              ...sk,
+              kalemRef: sk.kalemRef || `${targetFaturaId}:L${idx + 1}`,
+              depoId: sk.depoId || defaultDepoId || undefined,
+            }));
+
+          const dataToSave: any = {
             ...f.data,
+            id: targetFaturaId,
+            faturaTipi: f.faturaTipi || 'SATIS',
+            iadeEdilenFaturaId: f.faturaTipi === 'IADE' ? (f.iadeEdilenFaturaId || null) : null,
+            depoId: validKalemler[0]?.depoId || (f.data as any).depoId || defaultDepoId || undefined,
             alinanUcret: f.data.alinanUcret,
-            alinanUcretNet: hes.toplamNet,  // Net ödenecek tutar (hesaplanmış)
+            alinanUcretNet: hes.toplamNet,
             tutarTuru: f.tutarTuru,
-            // Pre-calculated değerler (AppContext stale closure sorununu önler)
             matrah: hes.matrah,
             kdvTutari: hes.kdvTutari,
             tevkifatTutari: hes.tevkifatTutari,
             stopajTutari: hes.stopajTutari,
             dosyaBase64: (f.data as any).dosyaBase64 || '',
             dosyaAdi: (f.data as any).dosyaAdi || '',
-            stokKalemleri: f.stokKalemleri.filter(sk => sk.urunId && sk.urunId !== 'yok'),
+            stokKalemleri: validKalemler,
           };
 
-          if ((f.data as any).id) {
-            await updateSatisFatura((f.data as any).id, dataToSave);
+          if (existingId) {
+            await updateSatisFatura(existingId, dataToSave);
           } else {
             await addSatisFatura(dataToSave);
           }
+
+          // 1) Silinen ek/hizmet maliyetlerini kaldır
+          for (const remId of f.removedEkMaliyetIds || []) {
+            await apiFetch(`/api/stok/ek-maliyetler/${remId}`, { method: 'DELETE' });
+          }
+
+          // 2) Yeni eklenen ek/hizmet maliyetlerini kaydet
+          for (const em of f.ekMaliyetler || []) {
+            if (!em.persistedId && em.tutar > 0) {
+              await apiFetch('/api/stok/ek-maliyetler', {
+                method: 'POST',
+                body: JSON.stringify({
+                  hedefTipi: 'SATIS_FATURA',
+                  faturaId: targetFaturaId,
+                  maliyetTuru: em.maliyetTuru,
+                  tutar: em.tutar,
+                  aciklama: em.aciklama,
+                  tarih: em.tarih || f.data.faturaTarihi,
+                  bagliAlisFaturaId: em.bagliAlisFaturaId || null,
+                  belgeli: em.belgeli,
+                }),
+              });
+            }
+          }
+
+          // 3) Yeni faturada (veya yeni satırda) bekleyen manuel parti/maliyet seçimi varsa stok hareketine uygula
+          const pendingManualLines = validKalemler.filter((sk) => sk.manualOverride && sk.urunTipi !== 'HIZMET');
+          if (pendingManualLines.length > 0) {
+            const movRes = await apiFetch(`/api/stok/fatura-hareketleri/${targetFaturaId}`);
+            const savedMovs: any[] = Array.isArray(movRes?.data) ? movRes.data : [];
+            for (const sk of pendingManualLines) {
+              const matchedMov =
+                savedMovs.find((m) => m.kalemRef === sk.kalemRef) ||
+                savedMovs.find((m) => m.urunId === sk.urunId);
+              if (matchedMov && sk.manualOverride) {
+                await apiFetch('/api/stok/tahsisler/manuel', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    cikisHareketId: matchedMov.id,
+                    mode: sk.manualOverride.mode,
+                    allocations: sk.manualOverride.allocations,
+                    manualUnitCost: sk.manualOverride.manualUnitCost,
+                    targetDepoId: sk.depoId,
+                    approveCrossWarehouseTransfer: sk.manualOverride.approveCrossWarehouseTransfer,
+                    aciklama: sk.manualOverride.aciklama,
+                  }),
+                });
+              }
+            }
+          }
         }
+
+        await fetchSatisFaturalari?.();
+        queryClient.invalidateQueries({ queryKey: STOK_KEYS.all });
+
         toast.success(`${forms.length} adet satış faturası ${forms.some(f => (f.data as any).id) ? 'güncellendi' : 'kaydedildi'}`);
         handleClose();
       } catch (error: any) {
@@ -488,6 +676,240 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
     }
   };
 
+  const round2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
+  const round4 = (v: number) => Math.round((Number(v) || 0) * 10000) / 10000;
+
+  const resolveLineCost = (sk: StokKalemi, faturaTarihi: string) => {
+    const matchedUrun = urunler?.find((u) => u.id === sk.urunId);
+    const tip: UrunTipi = (sk.urunTipi || matchedUrun?.urunTipi || 'STOK') === 'HIZMET' ? 'HIZMET' : 'STOK';
+    const qty = Math.max(0, Number(sk.miktar) || 0);
+
+    if (tip === 'HIZMET' || !sk.urunId) {
+      return {
+        isService: tip === 'HIZMET',
+        unitCost: 0,
+        totalCost: 0,
+        status: 'KESIN' as MaliyetDurumu,
+        sourceLabel: tip === 'HIZMET' ? 'Hizmet Kalemi (Stok Düşmez)' : '-',
+        otherDepoHasStock: false,
+      };
+    }
+
+    // 1) Taslakta bekleyen manuel seçim varsa
+    if (sk.manualOverride && sk.manualOverride.mode !== 'OTOMATIK_FIFO') {
+      const u = round4(sk.manualOverride.realizedUnitCost || 0);
+      return {
+        isService: false,
+        unitCost: u,
+        totalCost: round2(qty * u),
+        status: 'MANUEL' as MaliyetDurumu,
+        sourceLabel:
+          sk.manualOverride.mode === 'MANUEL_MALIYET'
+            ? 'Manuel Birim Maliyet (Kilitli)'
+            : `Manuel Parti (${sk.manualOverride.allocations?.length || 1} parti)`,
+        otherDepoHasStock: false,
+      };
+    }
+
+    // 2) Veritabanında zaten MANUEL kilitli kayıtlı hareket varsa
+    if (
+      !sk.manualOverride &&
+      sk.hareketId &&
+      sk.maliyetDurumu === 'MANUEL' &&
+      sk.birimMaliyet !== null &&
+      sk.birimMaliyet !== undefined
+    ) {
+      const u = round4(Number(sk.birimMaliyet) || 0);
+      return {
+        isService: false,
+        unitCost: u,
+        totalCost: round2(qty * u),
+        status: 'MANUEL' as MaliyetDurumu,
+        sourceLabel: 'Manuel Kilitli Tahsis',
+        otherDepoHasStock: false,
+      };
+    }
+
+    // 3) Canlı FIFO simülasyonu (lotsCache üzerinden depo bazlı)
+    const allLots = lotsCache[sk.urunId];
+    if (!allLots) {
+      // Partiler henüz yükleniyorsa mevcut kayıtlı maliyeti göster
+      if (sk.birimMaliyet !== null && sk.birimMaliyet !== undefined) {
+        const u = round4(Number(sk.birimMaliyet) || 0);
+        return {
+          isService: false,
+          unitCost: u,
+          totalCost: round2(qty * u),
+          status: (sk.maliyetDurumu || 'KESIN') as MaliyetDurumu,
+          sourceLabel: 'Otomatik FIFO',
+          otherDepoHasStock: false,
+        };
+      }
+      return {
+        isService: false,
+        unitCost: 0,
+        totalCost: 0,
+        status: 'BELIRSIZ' as MaliyetDurumu,
+        sourceLabel: 'Partiler kontrol ediliyor...',
+        otherDepoHasStock: false,
+      };
+    }
+
+    const effDepo = sk.depoId || defaultDepoId;
+    const dateKey = (faturaTarihi || '9999-12-31').slice(0, 10);
+
+    // Kayıtlı bir satırsa ve henüz değiştirilmediyse backend'in hesapladığı kesin FIFO değerini koru
+    if (
+      sk.hareketId &&
+      !sk.manualOverride &&
+      sk.birimMaliyet !== null &&
+      sk.birimMaliyet !== undefined &&
+      sk.maliyetDurumu
+    ) {
+      const u = round4(Number(sk.birimMaliyet) || 0);
+      const otherHas = allLots.some((l) => effDepo && l.depoId !== effDepo && l.kalanMiktar > 0);
+      return {
+        isService: false,
+        unitCost: u,
+        totalCost: round2(qty * u),
+        status: sk.maliyetDurumu,
+        sourceLabel:
+          sk.maliyetDurumu === 'KESIN'
+            ? 'Otomatik FIFO'
+            : sk.maliyetDurumu === 'TAHMINI'
+            ? 'Tahmini Maliyet (Yetersiz Stok)'
+            : 'Maliyet Belirsiz (Alış Yok)',
+        otherDepoHasStock: sk.maliyetDurumu !== 'KESIN' && otherHas,
+      };
+    }
+
+    const depoLots = allLots.filter(
+      (l) => (!effDepo || l.depoId === effDepo) && l.kalanMiktar > 0 && String(l.tarih || '').slice(0, 10) <= dateKey
+    );
+    const otherDepoHasStock = allLots.some((l) => effDepo && l.depoId !== effDepo && l.kalanMiktar > 0);
+
+    let need = qty;
+    let totalCost = 0;
+    const usedLabels: string[] = [];
+    let hasTahmini = false;
+    let hasBelirsiz = false;
+
+    for (const lot of depoLots) {
+      if (need <= 0.0001) break;
+      const take = Math.min(lot.kalanMiktar, need);
+      totalCost = round2(totalCost + round2(take * lot.birimMaliyet));
+      need = round4(need - take);
+      usedLabels.push(lot.belgeNo || lot.tip);
+      if (lot.maliyetDurumu === 'TAHMINI') hasTahmini = true;
+      if (lot.maliyetDurumu === 'BELIRSIZ') hasBelirsiz = true;
+    }
+
+    if (need > 0.0001) {
+      // Son bilinen alış maliyetinden tahmini hesapla
+      const knownLots = [...allLots].filter((l) => l.birimMaliyet > 0);
+      const lastKnown = knownLots.length > 0 ? knownLots[knownLots.length - 1].birimMaliyet : 0;
+      if (lastKnown > 0) {
+        totalCost = round2(totalCost + round2(need * lastKnown));
+        hasTahmini = true;
+      } else {
+        hasBelirsiz = true;
+      }
+    }
+
+    const unitCost = qty > 0 ? round4(totalCost / qty) : 0;
+    const status: MaliyetDurumu = hasBelirsiz ? 'BELIRSIZ' : hasTahmini ? 'TAHMINI' : 'KESIN';
+    const sourceLabel =
+      status === 'KESIN'
+        ? `Otomatik FIFO (${usedLabels.length > 1 ? `${usedLabels.length} parti` : usedLabels[0] || 'Parti'})`
+        : status === 'TAHMINI'
+        ? `Tahmini (${need > 0.0001 ? 'Eksi Stok' : 'Tahmini Parti'})`
+        : 'Maliyet Belirsiz (Alış Yok)';
+
+    return {
+      isService: false,
+      unitCost,
+      totalCost,
+      status,
+      sourceLabel,
+      otherDepoHasStock: status !== 'KESIN' && otherDepoHasStock,
+    };
+  };
+
+  const handleApplyPartiOverride = async (override: ManualCostOverride) => {
+    if (!partiModalTarget) return;
+    const { formId, kalem } = partiModalTarget;
+
+    // Kayıtlı hareket varsa ve miktar değişmediyse doğrudan sunucuya da uygula, aksi halde fatura kaydında uygulanmak üzere satırda tut
+    if (kalem.hareketId) {
+      try {
+        const res = await apiFetch('/api/stok/tahsisler/manuel', {
+          method: 'POST',
+          body: JSON.stringify({
+            cikisHareketId: kalem.hareketId,
+            mode: override.mode,
+            allocations: override.allocations,
+            manualUnitCost: override.manualUnitCost,
+            targetDepoId: kalem.depoId || defaultDepoId,
+            approveCrossWarehouseTransfer: override.approveCrossWarehouseTransfer,
+            aciklama: override.aciklama,
+          }),
+        });
+        if (res?.success) {
+          await ensureLotsLoaded(kalem.urunId);
+          setForms((prev) =>
+            prev.map((fp) =>
+              fp.id === formId
+                ? {
+                    ...fp,
+                    stokKalemleri: fp.stokKalemleri.map((s) =>
+                      s.id === kalem.id
+                        ? {
+                            ...s,
+                            manualOverride: override.mode === 'OTOMATIK_FIFO' ? null : override,
+                            maliyetDurumu: override.mode === 'OTOMATIK_FIFO' ? 'KESIN' : 'MANUEL',
+                            birimMaliyet:
+                              override.mode === 'OTOMATIK_FIFO' ? null : override.realizedUnitCost,
+                          }
+                        : s
+                    ),
+                  }
+                : fp
+            )
+          );
+          toast.success(
+            override.mode === 'OTOMATIK_FIFO'
+              ? 'Otomatik FIFO maliyetine dönüldü.'
+              : 'Manuel parti/maliyet seçimi kilitlendi.'
+          );
+          return;
+        }
+      } catch {
+        // Miktar değişmişse aşağıda taslak override olarak saklanır ve Kaydet'te uygulanır
+      }
+    }
+
+    setForms((prev) =>
+      prev.map((fp) =>
+        fp.id === formId
+          ? {
+              ...fp,
+              stokKalemleri: fp.stokKalemleri.map((s) =>
+                s.id === kalem.id
+                  ? {
+                      ...s,
+                      manualOverride: override,
+                      maliyetDurumu: override.mode === 'OTOMATIK_FIFO' ? 'KESIN' : 'MANUEL',
+                      birimMaliyet: override.mode === 'OTOMATIK_FIFO' ? null : override.realizedUnitCost,
+                    }
+                  : s
+              ),
+            }
+          : fp
+      )
+    );
+    toast.info('Maliyet seçimi satıra eklendi; faturayı kaydettiğinizde kalıcı olarak kilitlenecektir.');
+  };
+
   return (
     <Sheet open={isSatisDrawerOpen} onOpenChange={handleClose}>
       <SheetContent className="w-full sm:max-w-2xl overflow-y-auto" side="right">
@@ -614,9 +1036,66 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
                       </div>
                     )}
 
-                    <h3 className="text-sm font-bold text-slate-400 mb-4 pb-2 border-b uppercase">
-                      Satış Belgesi #{index + 1}
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-2 border-b">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase">
+                        Satış Belgesi #{index + 1}
+                      </h3>
+                      <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
+                        {(['SATIS', 'IADE'] as const).map((ft) => (
+                          <button
+                            key={ft}
+                            type="button"
+                            onClick={() =>
+                              setForms((prev) =>
+                                prev.map((fp) => (fp.id === form.id ? { ...fp, faturaTipi: ft } : fp))
+                              )
+                            }
+                            className={cn(
+                              'px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all',
+                              (form.faturaTipi || 'SATIS') === ft
+                                ? ft === 'IADE'
+                                  ? 'bg-rose-600 text-white shadow-xs'
+                                  : 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            )}
+                          >
+                            {ft === 'SATIS' ? 'Normal Satış' : 'Satış İadesi'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {form.faturaTipi === 'IADE' && (
+                      <div className="mb-4 p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 space-y-1.5">
+                        <Label className="text-xs font-semibold text-rose-800">
+                          ↩️ İade Edilen Orijinal Satış Faturası (Maliyet Bağlantısı)
+                        </Label>
+                        <select
+                          value={form.iadeEdilenFaturaId || ''}
+                          onChange={(e) =>
+                            setForms((prev) =>
+                              prev.map((fp) =>
+                                fp.id === form.id ? { ...fp, iadeEdilenFaturaId: e.target.value } : fp
+                              )
+                            )
+                          }
+                          className="w-full h-8 rounded-md border border-rose-200 bg-white px-2 text-xs"
+                        >
+                          <option value="">-- Bağlantısız (Son Çıkış Maliyetiyle Tahmini Geri Al) --</option>
+                          {(satisFaturalari || [])
+                            .filter((sf) => sf.id !== (form.data as any).id && (sf as any).faturaTipi !== 'IADE')
+                            .slice(0, 100)
+                            .map((sf) => (
+                              <option key={sf.id} value={sf.id}>
+                                {sf.faturaTarihi} • {sf.faturaNo || 'No Yok'} • {sf.ad} ({formatCurrency(sf.matrah || sf.alinanUcret)})
+                              </option>
+                            ))}
+                        </select>
+                        <p className="text-[10px] text-rose-700">
+                          Orijinal satış seçildiğinde iade edilen ürünler satış fiyatıyla değil, orijinal satışın gerçek FIFO maliyetiyle stoğa geri girer.
+                        </p>
+                      </div>
+                    )}
 
                     <div className="mb-4">
                       <Label className="text-xs font-medium text-indigo-600 mb-1 block">Kayıtlı Cari Seç (Otomatik Doldur)</Label>
@@ -717,112 +1196,495 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
                       </div>
                     )}
 
-                    {/* Stoktan Ürün Seçimi - Çoklu Kalem */}
+                    {/* Stok & Hizmet Kalemleri - Depo, FIFO Maliyet Kaynağı, Manuel Parti Seçimi ve Satır Kârı */}
                     <div className="mb-4 p-3 bg-emerald-50/50 border border-emerald-100 rounded-lg space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Label className="text-xs font-semibold text-emerald-800">📦 Stok & Hizmet Kalemleri (FIFO Maliyet & Kâr)</Label>
+                        <div className="flex items-center gap-1.5">
+                          {form.stokKalemleri.some((s) => s.miktar > 0 && s.birimFiyat > 0) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-[11px] text-indigo-700 hover:bg-indigo-50"
+                              onClick={() => {
+                                const sumNet = round2(
+                                  form.stokKalemleri.reduce((acc, s) => acc + (Number(s.miktar) || 0) * (Number(s.birimFiyat) || 0), 0)
+                                );
+                                if (sumNet > 0) {
+                                  setForms((prev) =>
+                                    prev.map((fp) =>
+                                      fp.id === form.id
+                                        ? { ...fp, tutarTuru: 'haric', data: { ...fp.data, alinanUcret: String(sumNet) } }
+                                        : fp
+                                    )
+                                  );
+                                  toast.info(`Kalemlerin KDV hariç toplamı (${formatCurrency(sumNet)}) Brüt Matrah olarak aktarıldı.`);
+                                }
+                              }}
+                            >
+                              Toplamı Matraha Aktar
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                            onClick={() => {
+                              const newRef = `L_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                              setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                ...fp,
+                                stokKalemleri: [
+                                  ...fp.stokKalemleri,
+                                  {
+                                    id: 'sk' + Date.now(),
+                                    kalemRef: newRef,
+                                    urunId: '',
+                                    urunTipi: 'STOK',
+                                    depoId: defaultDepoId,
+                                    birim: 'Adet',
+                                    miktar: 1,
+                                    birimFiyat: 0,
+                                  }
+                                ]
+                              } : fp));
+                            }}
+                          >
+                            <Plus className="w-3 h-3" /> Kalem Ekle
+                          </Button>
+                        </div>
+                      </div>
+
+                      {form.stokKalemleri.length === 0 ? (
+                        <p className="text-[10px] text-slate-400 italic">Henüz ürün/hizmet kalemi eklenmedi. FIFO stok düşümü ve kâr hesabı için yukarıdan kalem ekleyebilirsiniz.</p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {form.stokKalemleri.map((sk) => {
+                            const costInfo = resolveLineCost(sk, form.data.faturaTarihi);
+                            const lineNetSales = round2((Number(sk.miktar) || 0) * (Number(sk.birimFiyat) || 0));
+                            const lineGrossProfit = round2(lineNetSales - costInfo.totalCost);
+
+                            return (
+                              <div key={sk.id} className="bg-white rounded-lg border border-emerald-200/80 p-2.5 space-y-2 shadow-2xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {/* Ürün / Hizmet Seçimi */}
+                                  <div className="flex-1 min-w-[180px]">
+                                    <Select
+                                      value={sk.urunId || 'yok'}
+                                      onValueChange={(val) => {
+                                        const selectedUrun = urunler?.find(u => u.id === val);
+                                        if (val && val !== 'yok') void ensureLotsLoaded(val);
+                                        setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                          ...fp,
+                                          stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? {
+                                            ...s,
+                                            urunId: val === 'yok' ? '' : val,
+                                            urunTipi: selectedUrun?.urunTipi || 'STOK',
+                                            birim: selectedUrun?.anaBirim || 'Adet',
+                                            depoId: s.depoId || defaultDepoId,
+                                            birimFiyat: selectedUrun?.birimFiyat || s.birimFiyat,
+                                            urunAdi: selectedUrun?.urunAdi || '',
+                                            birimMaliyet: null,
+                                            maliyetDurumu: 'KESIN',
+                                            manualOverride: null,
+                                          } : s)
+                                        } : fp));
+                                      }}
+                                    >
+                                      <SelectTrigger className="h-8 text-xs bg-white">
+                                        <SelectValue placeholder="Ürün veya hizmet seçin..." />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="yok">-- Seçin --</SelectItem>
+                                        {urunler?.map(u => (
+                                          <SelectItem key={u.id} value={u.id}>
+                                            {u.urunTipi === 'HIZMET' ? '🛠️ ' : '📦 '}
+                                            {u.urunAdi || 'İsimsiz'} ({u.stokKodu})
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+
+                                  {/* Tür Rozeti */}
+                                  {sk.urunId && (
+                                    <Badge
+                                      variant="outline"
+                                      className={cn(
+                                        'text-[10px] px-1.5 py-0 h-6',
+                                        costInfo.isService
+                                          ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                                          : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                      )}
+                                    >
+                                      {costInfo.isService ? 'HİZMET' : 'STOK'}
+                                    </Badge>
+                                  )}
+
+                                  {/* Depo Seçimi (Yalnızca STOK satırları için) */}
+                                  {!costInfo.isService && depolar.length > 0 && (
+                                    <select
+                                      value={sk.depoId || defaultDepoId}
+                                      onChange={(e) => {
+                                        const nextDepo = e.target.value;
+                                        setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                          ...fp,
+                                          stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? {
+                                            ...s,
+                                            depoId: nextDepo,
+                                            birimMaliyet: null,
+                                            manualOverride: null,
+                                          } : s)
+                                        } : fp));
+                                      }}
+                                      className="h-8 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs text-slate-700 max-w-[130px]"
+                                      title="Çıkış yapılacak depo"
+                                    >
+                                      {depolar.map((d) => (
+                                        <option key={d.id} value={d.id}>{d.ad}</option>
+                                      ))}
+                                    </select>
+                                  )}
+
+                                  {/* Miktar + Birim */}
+                                  <div className="w-24 flex items-center gap-1">
+                                    <Input
+                                      type="number"
+                                      min="0.01"
+                                      step="0.01"
+                                      value={sk.miktar}
+                                      onChange={(e) => {
+                                        const nextQty = parseFloat(e.target.value) || 0;
+                                        setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                          ...fp,
+                                          stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? {
+                                            ...s,
+                                            miktar: nextQty,
+                                            birimMaliyet: null,
+                                            manualOverride: null,
+                                          } : s)
+                                        } : fp));
+                                      }}
+                                      className="h-8 text-xs px-2"
+                                      placeholder="Miktar"
+                                      title="Miktar"
+                                    />
+                                    <span className="text-[10px] text-slate-400 shrink-0">{sk.birim || 'Ad'}</span>
+                                  </div>
+
+                                  {/* Satış Birim Fiyatı (KDV Hariç) */}
+                                  <div className="w-28">
+                                    <Input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={sk.birimFiyat || ''}
+                                      onChange={(e) => {
+                                        setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                          ...fp,
+                                          stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? { ...s, birimFiyat: parseFloat(e.target.value) || 0 } : s)
+                                        } : fp));
+                                      }}
+                                      className="h-8 text-xs px-2"
+                                      placeholder="Satış B.Fiyat"
+                                      title="KDV Hariç Satış Birim Fiyatı"
+                                    />
+                                  </div>
+
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-8 w-8 text-red-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                                    onClick={() => {
+                                      setForms(prev => prev.map(fp => fp.id === form.id ? {
+                                        ...fp,
+                                        stokKalemleri: fp.stokKalemleri.filter(s => s.id !== sk.id)
+                                      } : fp));
+                                    }}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                </div>
+
+                                {/* Maliyet Kaynağı, Birim/Toplam Maliyet, Satır Kârı ve Parti Değiştir Butonu */}
+                                {sk.urunId && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {!costInfo.isService ? (
+                                        <>
+                                          <Badge
+                                            variant="outline"
+                                            className={cn(
+                                              'text-[10px] px-1.5 py-0 font-semibold',
+                                              costInfo.status === 'KESIN'
+                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                                : costInfo.status === 'MANUEL'
+                                                ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                                                : costInfo.status === 'TAHMINI'
+                                                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                                : 'border-rose-300 bg-rose-50 text-rose-800'
+                                            )}
+                                          >
+                                            {costInfo.status} • {costInfo.sourceLabel}
+                                          </Badge>
+                                          {costInfo.otherDepoHasStock && (
+                                            <span className="text-[10px] text-amber-700 flex items-center gap-0.5">
+                                              <AlertTriangle className="w-3 h-3" /> Diğer depoda stok var
+                                            </span>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <span className="text-indigo-600 text-[10px]">
+                                          🛠️ Hizmet maliyeti varsa aşağıdaki "Hizmet & Ek Maliyetler" bölümünden girebilirsiniz.
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {!costInfo.isService && (
+                                      <div className="flex flex-wrap items-center gap-2.5 ml-auto font-mono">
+                                        <span className="text-slate-500">
+                                          B.Maliyet: <strong className="text-slate-800">{formatCurrency(costInfo.unitCost)}</strong>
+                                        </span>
+                                        <span className="text-slate-500">
+                                          Top.Maliyet: <strong className="text-slate-900">{formatCurrency(costInfo.totalCost)}</strong>
+                                        </span>
+                                        {lineNetSales > 0 && (
+                                          <span className={lineGrossProfit >= 0 ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
+                                            Kâr: {formatCurrency(lineGrossProfit)}
+                                          </span>
+                                        )}
+                                        {form.faturaTipi !== 'IADE' && (
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => setPartiModalTarget({ formId: form.id, kalem: sk })}
+                                            className="h-6 px-2 text-[10px] border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-sans"
+                                          >
+                                            <Layers className="w-3 h-3 mr-1" />
+                                            Değiştir
+                                          </Button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Hizmet Maliyetleri & Ek Doğrudan Maliyetler (Nakliye, Komisyon, Taşeron, Montaj vb.) */}
+                    <div className="mb-4 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <Label className="text-xs font-semibold text-emerald-700">📦 Stok Kalemleri (Opsiyonel)</Label>
+                        <Label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                          <Wrench className="w-3.5 h-3.5 text-indigo-600" />
+                          Hizmet & Ek Doğrudan Maliyetler (Kârlılık Hesabı İçin Opsiyonel)
+                        </Label>
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="h-7 text-xs gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                          className="h-7 text-xs gap-1 bg-white"
                           onClick={() => {
-                            setForms(prev => prev.map(fp => fp.id === form.id ? {
-                              ...fp,
-                              stokKalemleri: [...fp.stokKalemleri, { id: 'sk' + Date.now(), urunId: '', miktar: 1, birimFiyat: 0 }]
-                            } : fp));
+                            const newEm: EkMaliyetKalemi = {
+                              id: 'em_' + Date.now() + Math.random().toString(36).slice(2, 5),
+                              maliyetTuru: form.stokKalemleri.some((s) => s.urunTipi === 'HIZMET') ? 'HIZMET_MALIYETI' : 'NAKLIYE',
+                              tutar: 0,
+                              aciklama: '',
+                              tarih: form.data.faturaTarihi,
+                              bagliAlisFaturaId: '',
+                              belgeli: true,
+                            };
+                            setForms((prev) =>
+                              prev.map((fp) =>
+                                fp.id === form.id ? { ...fp, ekMaliyetler: [...(fp.ekMaliyetler || []), newEm] } : fp
+                              )
+                            );
                           }}
                         >
-                          <Plus className="w-3 h-3" /> Stok Kalemi Ekle
+                          <Plus className="w-3 h-3" /> Hizmet / Ek Maliyet Ekle
                         </Button>
                       </div>
 
-                      {form.stokKalemleri.length === 0 ? (
-                        <p className="text-[10px] text-slate-400 italic">Henüz stok kalemi eklenmedi. Yukarıdaki butona tıklayarak ürün ekleyebilirsiniz.</p>
-                      ) : (
+                      {(form.ekMaliyetler || []).length > 0 && (
                         <div className="space-y-2">
-                          {form.stokKalemleri.map((sk) => (
-                            <div key={sk.id} className="flex items-center gap-2 bg-white rounded-md border border-emerald-100 p-2">
-                              <div className="flex-1">
-                                <Select
-                                  value={sk.urunId || 'yok'}
-                                  onValueChange={(val) => {
-                                    const selectedUrun = urunler?.find(u => u.id === val);
-                                    setForms(prev => prev.map(fp => fp.id === form.id ? {
-                                      ...fp,
-                                      stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? {
-                                        ...s,
-                                        urunId: val === 'yok' ? '' : val,
-                                        birimFiyat: selectedUrun?.birimFiyat || s.birimFiyat,
-                                        urunAdi: selectedUrun?.urunAdi || '',
-                                      } : s)
-                                    } : fp));
-                                  }}
-                                >
-                                  <SelectTrigger className="h-8 text-xs bg-white">
-                                    <SelectValue placeholder="Ürün seçin..." />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="yok">-- Seçin --</SelectItem>
-                                    {urunler?.map(u => (
-                                      <SelectItem key={u.id} value={u.id}>
-                                        {u.urunAdi || 'İsimsiz'} ({u.stokKodu})
-                                      </SelectItem>
+                          {(form.ekMaliyetler || []).map((em) => (
+                            <div key={em.id} className="bg-white p-2 rounded-md border border-slate-200 space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                <div className="sm:col-span-3">
+                                  <select
+                                    value={em.maliyetTuru}
+                                    disabled={Boolean(em.persistedId)}
+                                    onChange={(e) => {
+                                      const val = e.target.value as EkMaliyetTuru;
+                                      setForms((prev) =>
+                                        prev.map((fp) =>
+                                          fp.id === form.id
+                                            ? {
+                                                ...fp,
+                                                ekMaliyetler: (fp.ekMaliyetler || []).map((x) =>
+                                                  x.id === em.id ? { ...x, maliyetTuru: val } : x
+                                                ),
+                                              }
+                                            : fp
+                                        )
+                                      );
+                                    }}
+                                    className="w-full h-8 rounded-md border border-slate-200 px-2 text-xs bg-white"
+                                  >
+                                    {Object.entries(EK_MALIYET_LABELS).map(([k, lbl]) => (
+                                      <option key={k} value={k}>{lbl}</option>
                                     ))}
-                                  </SelectContent>
-                                </Select>
+                                  </select>
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    disabled={Boolean(em.persistedId)}
+                                    value={em.tutar || ''}
+                                    placeholder="KDV Hariç Tutar"
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value) || 0;
+                                      setForms((prev) =>
+                                        prev.map((fp) =>
+                                          fp.id === form.id
+                                            ? {
+                                                ...fp,
+                                                ekMaliyetler: (fp.ekMaliyetler || []).map((x) =>
+                                                  x.id === em.id ? { ...x, tutar: val } : x
+                                                ),
+                                              }
+                                            : fp
+                                        )
+                                      );
+                                    }}
+                                    className="h-8 text-xs font-mono"
+                                  />
+                                </div>
+                                <div className="sm:col-span-5">
+                                  <Input
+                                    value={em.aciklama}
+                                    disabled={Boolean(em.persistedId)}
+                                    placeholder="Açıklama (ör: Taşeron kurulum / Kargo bedeli)"
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setForms((prev) =>
+                                        prev.map((fp) =>
+                                          fp.id === form.id
+                                            ? {
+                                                ...fp,
+                                                ekMaliyetler: (fp.ekMaliyetler || []).map((x) =>
+                                                  x.id === em.id ? { ...x, aciklama: val } : x
+                                                ),
+                                              }
+                                            : fp
+                                        )
+                                      );
+                                    }}
+                                    className="h-8 text-xs"
+                                  />
+                                </div>
+                                <div className="sm:col-span-1 flex justify-end">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 text-red-400 hover:text-red-600"
+                                    onClick={() => {
+                                      setForms((prev) =>
+                                        prev.map((fp) =>
+                                          fp.id === form.id
+                                            ? {
+                                                ...fp,
+                                                ekMaliyetler: (fp.ekMaliyetler || []).filter((x) => x.id !== em.id),
+                                                removedEkMaliyetIds: em.persistedId
+                                                  ? [...(fp.removedEkMaliyetIds || []), em.persistedId]
+                                                  : fp.removedEkMaliyetIds,
+                                              }
+                                            : fp
+                                        )
+                                      );
+                                    }}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                </div>
                               </div>
-                              <div className="w-20">
-                                <Input
-                                  type="number"
-                                  min="0.01"
-                                  step="0.01"
-                                  value={sk.miktar}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <select
+                                  value={em.bagliAlisFaturaId || ''}
+                                  disabled={Boolean(em.persistedId)}
                                   onChange={(e) => {
-                                    setForms(prev => prev.map(fp => fp.id === form.id ? {
-                                      ...fp,
-                                      stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? { ...s, miktar: parseFloat(e.target.value) || 0 } : s)
-                                    } : fp));
+                                    const afId = e.target.value;
+                                    const af = (alisFaturalari || []).find((a) => a.id === afId);
+                                    setForms((prev) =>
+                                      prev.map((fp) =>
+                                        fp.id === form.id
+                                          ? {
+                                              ...fp,
+                                              ekMaliyetler: (fp.ekMaliyetler || []).map((x) =>
+                                                x.id === em.id
+                                                  ? {
+                                                      ...x,
+                                                      bagliAlisFaturaId: afId,
+                                                      belgeli: afId ? true : x.belgeli,
+                                                      tutar: af ? Number(af.matrah || af.toplamTutar) || x.tutar : x.tutar,
+                                                      aciklama:
+                                                        af && !x.aciklama
+                                                          ? `${af.tedarikciAdi} (${af.faturaNo || ''})`
+                                                          : x.aciklama,
+                                                    }
+                                                  : x
+                                              ),
+                                            }
+                                          : fp
+                                      )
+                                    );
                                   }}
-                                  className="h-8 text-xs"
-                                  placeholder="Miktar"
-                                />
+                                  className="h-7 rounded border border-slate-200 bg-slate-50 px-2 text-[11px] max-w-[320px]"
+                                >
+                                  <option value="">🔗 Alış / Taşeron Faturasına Bağla (Opsiyonel)</option>
+                                  {(alisFaturalari || []).slice(0, 80).map((af) => (
+                                    <option key={af.id} value={af.id}>
+                                      {af.faturaTarihi} • {af.tedarikciAdi} ({formatCurrency(af.matrah || af.toplamTutar)})
+                                    </option>
+                                  ))}
+                                </select>
+
+                                <label className="flex items-center gap-1.5 cursor-pointer text-slate-600">
+                                  <input
+                                    type="checkbox"
+                                    checked={em.belgeli}
+                                    disabled={Boolean(em.persistedId)}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      setForms((prev) =>
+                                        prev.map((fp) =>
+                                          fp.id === form.id
+                                            ? {
+                                                ...fp,
+                                                ekMaliyetler: (fp.ekMaliyetler || []).map((x) =>
+                                                  x.id === em.id ? { ...x, belgeli: checked } : x
+                                                ),
+                                              }
+                                            : fp
+                                        )
+                                      );
+                                    }}
+                                  />
+                                  <span>{em.belgeli ? 'Faturalı / Belgeli Gider' : 'Faturasız Operasyonel Gider'}</span>
+                                </label>
                               </div>
-                              <div className="w-24">
-                                <Input
-                                  type="number"
-                                  min="0"
-                                  step="0.01"
-                                  value={sk.birimFiyat || ''}
-                                  onChange={(e) => {
-                                    setForms(prev => prev.map(fp => fp.id === form.id ? {
-                                      ...fp,
-                                      stokKalemleri: fp.stokKalemleri.map(s => s.id === sk.id ? { ...s, birimFiyat: parseFloat(e.target.value) || 0 } : s)
-                                    } : fp));
-                                  }}
-                                  className="h-8 text-xs"
-                                  placeholder="B.Fiyat"
-                                />
-                              </div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-red-400 hover:text-red-600 hover:bg-red-50"
-                                onClick={() => {
-                                  setForms(prev => prev.map(fp => fp.id === form.id ? {
-                                    ...fp,
-                                    stokKalemleri: fp.stokKalemleri.filter(s => s.id !== sk.id)
-                                  } : fp));
-                                }}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </Button>
                             </div>
                           ))}
-                          <div className="text-[10px] text-emerald-600 mt-1">
-                            ✅ {form.stokKalemleri.filter(sk => sk.urunId).length} stok kalemi bağlandı. Fatura kaydedilince stok hareketine otomatik işlenecektir.
-                          </div>
                         </div>
                       )}
                     </div>
@@ -899,15 +1761,100 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
                       </div>
                     )}
                     {(hes.matrah > 0 || hes.kdvTutari > 0) && (
-                      <div className="bg-slate-50 rounded p-3 text-xs flex flex-wrap gap-4 border items-center">
-                        <div className="text-slate-500">Brüt Matrah: <strong className="text-slate-900">{formatCurrency(hes.matrah)}</strong></div>
-                        <div className="text-slate-500">Top. KDV: <strong className="text-slate-900">{formatCurrency(hes.kdvTutari)}</strong></div>
-                        {hes.tevkifatTutari > 0 && <div className="text-amber-600">Karşı Tevkifat: <strong>-{formatCurrency(hes.tevkifatTutari)}</strong></div>}
-                        {hes.stopajTutari > 0 && <div className="text-red-500">Karşı Stopaj: <strong>-{formatCurrency(hes.stopajTutari)}</strong></div>}
+                      <div className="space-y-2.5">
+                        <div className="bg-slate-50 rounded p-3 text-xs flex flex-wrap gap-4 border items-center">
+                          <div className="text-slate-500">Brüt Matrah: <strong className="text-slate-900">{formatCurrency(hes.matrah)}</strong></div>
+                          <div className="text-slate-500">Top. KDV: <strong className="text-slate-900">{formatCurrency(hes.kdvTutari)}</strong></div>
+                          {hes.tevkifatTutari > 0 && <div className="text-amber-600">Karşı Tevkifat: <strong>-{formatCurrency(hes.tevkifatTutari)}</strong></div>}
+                          {hes.stopajTutari > 0 && <div className="text-red-500">Karşı Stopaj: <strong>-{formatCurrency(hes.stopajTutari)}</strong></div>}
 
-                        <div className="ml-auto text-emerald-700 font-semibold bg-emerald-50 px-2 py-1 rounded">
-                          Net Alınacak: {formatCurrency(hes.toplamNet)}
+                          <div className="ml-auto text-emerald-700 font-semibold bg-emerald-50 px-2 py-1 rounded">
+                            Net Alınacak: {formatCurrency(hes.toplamNet)}
+                          </div>
                         </div>
+
+                        {/* Canlı Brüt Kârlılık Kartı (KDV, Tevkifat ve Stopajdan bağımsız net matrah üzerinden!) */}
+                        {(form.stokKalemleri.some((s) => s.urunId) || (form.ekMaliyetler || []).some((m) => m.tutar > 0)) && (() => {
+                          const lineCosts = form.stokKalemleri
+                            .filter((s) => s.urunId)
+                            .map((s) => resolveLineCost(s, form.data.faturaTarihi));
+                          const smmToplam = round2(
+                            lineCosts.filter((c) => !c.isService).reduce((acc, c) => acc + c.totalCost, 0)
+                          );
+                          const hizmetMaliyeti = round2(
+                            (form.ekMaliyetler || [])
+                              .filter((m) => m.maliyetTuru === 'HIZMET_MALIYETI' || m.maliyetTuru === 'TASERON')
+                              .reduce((acc, m) => acc + (Number(m.tutar) || 0), 0)
+                          );
+                          const digerEkMaliyet = round2(
+                            (form.ekMaliyetler || [])
+                              .filter((m) => m.maliyetTuru !== 'HIZMET_MALIYETI' && m.maliyetTuru !== 'TASERON')
+                              .reduce((acc, m) => acc + (Number(m.tutar) || 0), 0)
+                          );
+                          const toplamMaliyet = round2(smmToplam + hizmetMaliyeti + digerEkMaliyet);
+                          const isIade = form.faturaTipi === 'IADE';
+                          const brutKar = isIade
+                            ? round2(toplamMaliyet - hes.matrah)
+                            : round2(hes.matrah - toplamMaliyet);
+                          const marjPct = hes.matrah > 0 ? round2((brutKar / hes.matrah) * 100) : 0;
+                          const hasUncertain = lineCosts.some((c) => !c.isService && (c.status === 'TAHMINI' || c.status === 'BELIRSIZ'));
+
+                          return (
+                            <div
+                              className={cn(
+                                'rounded-xl p-3.5 border text-xs space-y-2',
+                                brutKar >= 0
+                                  ? 'bg-gradient-to-r from-emerald-50/80 to-teal-50/60 border-emerald-200'
+                                  : 'bg-rose-50/80 border-rose-200'
+                              )}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                                  <TrendingUp className={cn('w-4 h-4', brutKar >= 0 ? 'text-emerald-600' : 'text-rose-600')} />
+                                  Canlı Brüt Kârlılık Özeti {isIade ? '(İade Etkisi)' : '(KDV Hariç Net Satış)'}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {hasUncertain && (
+                                    <Badge variant="outline" className="text-[10px] border-amber-300 bg-amber-50 text-amber-800">
+                                      Tahmini/Belirsiz Maliyet İçeriyor
+                                    </Badge>
+                                  )}
+                                  <Badge className={brutKar >= 0 ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}>
+                                    Marj: %{marjPct.toFixed(2)}
+                                  </Badge>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 font-mono text-[11px]">
+                                <div className="bg-white/80 rounded-lg p-2 border border-slate-200/70">
+                                  <div className="text-[10px] text-slate-500 font-sans">Net Satış (KDV Hariç)</div>
+                                  <div className="font-bold text-slate-900">{formatCurrency(hes.matrah)}</div>
+                                </div>
+                                <div className="bg-white/80 rounded-lg p-2 border border-slate-200/70">
+                                  <div className="text-[10px] text-slate-500 font-sans">Satılan Mal Maliyeti</div>
+                                  <div className="font-semibold text-slate-800">-{formatCurrency(smmToplam)}</div>
+                                </div>
+                                <div className="bg-white/80 rounded-lg p-2 border border-slate-200/70">
+                                  <div className="text-[10px] text-slate-500 font-sans">Hizmet Maliyeti</div>
+                                  <div className="font-semibold text-slate-800">-{formatCurrency(hizmetMaliyeti)}</div>
+                                </div>
+                                <div className="bg-white/80 rounded-lg p-2 border border-slate-200/70">
+                                  <div className="text-[10px] text-slate-500 font-sans">Ek Maliyetler</div>
+                                  <div className="font-semibold text-slate-800">-{formatCurrency(digerEkMaliyet)}</div>
+                                </div>
+                                <div className={cn(
+                                  'rounded-lg p-2 border',
+                                  brutKar >= 0 ? 'bg-emerald-100/70 border-emerald-300' : 'bg-rose-100/70 border-rose-300'
+                                )}>
+                                  <div className="text-[10px] text-slate-600 font-sans font-semibold">Gerçek Brüt Kâr</div>
+                                  <div className={cn('font-bold text-sm', brutKar >= 0 ? 'text-emerald-800' : 'text-rose-800')}>
+                                    {formatCurrency(brutKar)}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
@@ -927,6 +1874,24 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
             </div>
           </form>
         </div>
+        {partiModalTarget && (
+          <PartiSecimModal
+            open={Boolean(partiModalTarget)}
+            onClose={() => setPartiModalTarget(null)}
+            urunId={partiModalTarget.kalem.urunId}
+            urunAdi={
+              partiModalTarget.kalem.urunAdi ||
+              urunler?.find((u) => u.id === partiModalTarget.kalem.urunId)?.urunAdi ||
+              'Ürün'
+            }
+            depoId={partiModalTarget.kalem.depoId || defaultDepoId}
+            depolar={depolar}
+            satisMiktari={partiModalTarget.kalem.miktar}
+            cikisHareketId={partiModalTarget.kalem.hareketId}
+            initialOverride={partiModalTarget.kalem.manualOverride}
+            onApply={handleApplyPartiOverride}
+          />
+        )}
       </SheetContent>
     </Sheet>
   );
