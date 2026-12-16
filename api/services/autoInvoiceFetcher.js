@@ -268,7 +268,7 @@ class AutoInvoiceFetcherService {
               const exists = await this._isInvoiceExists(companyId, uuid, docNo, 'satis');
               if (exists || !uuid) continue;
 
-              const docDataRes = await elogo.getDocumentData(uuid);
+              const docDataRes = await elogo.getDocumentData(uuid, dType);
               if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) continue;
 
               const invoiceData = await parseUblArchiveOrXmlAsync(docDataRes.data.document.binaryData.Value, {
@@ -451,18 +451,47 @@ class AutoInvoiceFetcherService {
           const calcMatrah = rawMatrah > 0 ? rawMatrah : (rawKdv > 0 ? Math.max(0, totalAmount - rawKdv) : Math.round((totalAmount / 1.20) * 100) / 100);
           const calcKdv = rawKdv > 0 ? rawKdv : Math.max(0, Math.round((totalAmount - calcMatrah) * 100) / 100);
 
-          const invoiceData = {
-            uuid,
-            faturaNo: docNo || `GIB${Date.now()}`,
-            faturaTarihi: issueDate,
-            aliciAdi: recipientName,
-            aliciVkn: recipientVkn,
-            toplamTutar: totalAmount,
-            kdvOrani: 20,
-            kdvTutari: calcKdv,
-            matrah: calcMatrah,
-            faturaAciklama: isIsletme ? 'GİB İşletme Geliri (Satış Faturası)' : 'GİB e-Arşiv Satış Faturası'
-          };
+          let gibParsedDoc = null;
+          if (uuid && typeof clientGib.getDownloadURL === 'function') {
+            try {
+              const axiosMod = (await import('axios')).default;
+              const dlUrl = clientGib.getDownloadURL(token, uuid, { signed: true });
+              const zipResp = await axiosMod.get(dlUrl, {
+                responseType: 'arraybuffer',
+                headers: typeof clientGib.buildHeaders === 'function' ? clientGib.buildHeaders() : {},
+                timeout: 10000,
+              });
+              gibParsedDoc = await parseUblArchiveOrXmlAsync(Buffer.from(zipResp.data), {
+                direction: 'outgoing',
+                defaultDocNo: docNo || '',
+                uuid,
+              });
+            } catch {
+              // ZIP/XML indirilemezse liste verisiyle devam et
+            }
+          }
+
+          const invoiceData = gibParsedDoc
+            ? {
+                ...gibParsedDoc,
+                uuid,
+                faturaNo: gibParsedDoc.faturaNo || docNo || `GIB${Date.now()}`,
+                faturaTarihi: gibParsedDoc.faturaTarihi || issueDate,
+                aliciAdi: gibParsedDoc.aliciAdi && gibParsedDoc.aliciAdi !== 'Bilinmiyor' ? gibParsedDoc.aliciAdi : recipientName,
+                aliciVkn: gibParsedDoc.aliciVkn && gibParsedDoc.aliciVkn !== '-' ? gibParsedDoc.aliciVkn : recipientVkn,
+              }
+            : {
+                uuid,
+                faturaNo: docNo || `GIB${Date.now()}`,
+                faturaTarihi: issueDate,
+                aliciAdi: recipientName,
+                aliciVkn: recipientVkn,
+                toplamTutar: totalAmount,
+                kdvOrani: 20,
+                kdvTutari: calcKdv,
+                matrah: calcMatrah,
+                faturaAciklama: isIsletme ? 'GİB İşletme Geliri (Satış Faturası)' : 'GİB e-Arşiv Satış Faturası'
+              };
 
           const saved = await this._saveOutgoingInvoice(companyId, invoiceData, isIsletme);
           if (saved) newInvoices.push(saved);
@@ -840,6 +869,20 @@ class AutoInvoiceFetcherService {
       }).catch(err => console.warn('[AutoInvoiceFetcher] Otomatik stok hareketi uyarısı:', err.message));
     }
 
+    // Otomatik Satış Faturası Stok & FIFO Maliyet Senkronizasyonu (Bilanço / Stok takibi için)
+    if (!isIsletme && Array.isArray(data.items) && data.items.length > 0) {
+      await stockSyncService.syncInvoiceStockMovements(companyId, {
+        faturaId: id,
+        faturaTipi: 'satis',
+        isIade: isIadeInv,
+        items: data.items,
+        faturaNo: data.faturaNo,
+        faturaTarihi: data.faturaTarihi,
+        paraBirimi: paraBirimiVal,
+        dovizKuru: dovizKuruVal
+      }).catch(err => console.warn('[AutoInvoiceFetcher] Otomatik satış stok hareketi uyarısı:', err.message));
+    }
+
     return {
       id,
       faturaNo: data.faturaNo,
@@ -883,7 +926,10 @@ class AutoInvoiceFetcherService {
 
     const desc = isIsletme
       ? `İşletme Geliri (${data.faturaNo}) - ${data.faturaAciklama || 'Satış'}`
-      : `Otomatik Satış Faturası (${data.faturaNo})`;
+      : (data.faturaAciklama && data.faturaAciklama !== 'Satış Faturası'
+          ? `${data.faturaAciklama} (${data.faturaNo})`
+          : `Otomatik Satış Faturası (${data.faturaNo})`);
+    const customerAddress = data.customer?.address || data.aliciAdres || null;
 
     const kdvVal = Number(data.kdvTutari) || 0;
     const kdvOranVal = data.kdvOrani !== undefined && data.kdvOrani !== null ? Number(data.kdvOrani) : (kdvVal > 0 ? 20 : 0);
@@ -909,20 +955,21 @@ class AutoInvoiceFetcherService {
     // Satış Faturalarına Ekle
     await client.execute({
       sql: `INSERT INTO satis_faturalari 
-        (id, fatura_no, fatura_tarihi, ad, tc_vkn, 
+        (id, fatura_no, fatura_tarihi, ad, tc_vkn, adres,
          alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
          stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, 
          aciklama, olusturma_tarihi, company_id, gib_uuid,
          kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, vergi_detay_json,
          fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, null, 'odenmedi', 0, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
         data.faturaNo,
         data.faturaTarihi,
         data.aliciAdi,
         data.aliciVkn,
+        customerAddress,
         payable,
         kdvOranVal,
         kdvVal,
@@ -974,6 +1021,20 @@ class AutoInvoiceFetcherService {
           paraBirimiVal !== 'TRY' ? dovizKuruVal : null
         ]
       }).catch(err => console.warn('Cari hareket eklenemedi:', err.message));
+    }
+
+    // Otomatik Satış Faturası Stok & FIFO Maliyet Senkronizasyonu (Bilanço / Stok takibi için)
+    if (!isIsletme && Array.isArray(data.items) && data.items.length > 0) {
+      await stockSyncService.syncInvoiceStockMovements(companyId, {
+        faturaId: id,
+        faturaTipi: 'satis',
+        isIade: isIadeInv,
+        items: data.items,
+        faturaNo: data.faturaNo,
+        faturaTarihi: data.faturaTarihi,
+        paraBirimi: paraBirimiVal,
+        dovizKuru: dovizKuruVal
+      }).catch(err => console.warn('[AutoInvoiceFetcher] Otomatik satış stok hareketi uyarısı:', err.message));
     }
 
     return {

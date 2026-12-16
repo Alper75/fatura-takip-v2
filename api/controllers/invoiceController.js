@@ -316,17 +316,19 @@ export async function importSatis(req, res) {
     const dovizKuruVal = Number(dovizKuru) || 1;
     const dovizTutariVal = dovizTutari !== undefined && dovizTutari !== null ? Number(dovizTutari) : null;
 
+    const customerAddr = invoice.customer?.address || invoice.adres || null;
+
     await client.execute({
       sql: `INSERT INTO satis_faturalari 
-        (id, fatura_no, fatura_tarihi, ad, tc_vkn, 
+        (id, fatura_no, fatura_tarihi, ad, tc_vkn, adres,
          alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
          stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
          odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, aciklama, olusturma_tarihi, company_id, gib_uuid,
          kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, vergi_detay_json,
          fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'odenmedi',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'odenmedi',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [
-        id, faturaNo, islemTarihi, senderName || 'Bilinmiyor', senderVkn || '',
+        id, faturaNo, islemTarihi, senderName || 'Bilinmiyor', senderVkn || '', customerAddr,
         Number(payableAmount) || 0, kdvOranVal, kdvVal, Number(matrah) || 0, String(tevkifatOrani || '0'), Number(tevkifatTutari) || 0,
         String(stopajOrani || '0'), Number(stopajTutari) || 0, muhasebeKodu || null, pdfDosyaBase64, pdfDosyaAdi,
         null, Number(payableAmount) || 0, finalCariId, null, faturaAciklama || '', new Date().toISOString().split('T')[0], req.user.companyId, uuid || null,
@@ -349,6 +351,23 @@ export async function importSatis(req, res) {
           paraBirimiVal !== 'TRY' ? paraBirimiVal : null, dovizTutariVal, paraBirimiVal !== 'TRY' ? dovizKuruVal : null
         ]
       });
+    }
+
+    // Entegratörden (eLogo / Uyumsoft) içe aktarılan giden satış faturalarının stok kalemlerini otomatik düş (veya iadeyse geri al)
+    const itemsToSync = Array.isArray(invoice.items) && invoice.items.length > 0
+      ? invoice.items
+      : (Array.isArray(invoice.stokKalemleri) ? invoice.stokKalemleri : []);
+    if (itemsToSync.length > 0) {
+      await stockSyncService.syncInvoiceStockMovements(req.user.companyId, {
+        faturaId: id,
+        faturaTipi: 'satis',
+        isIade: isIadeInv,
+        items: itemsToSync,
+        faturaNo,
+        faturaTarihi: islemTarihi,
+        paraBirimi: paraBirimiVal,
+        dovizKuru: dovizKuruVal,
+      }).catch(err => console.warn('Entegratör satış stok senkronizasyon hatası:', err.message));
     }
 
     res.json({ success: true, message: 'Belge satış listesine başarıyla eklendi.', id });
@@ -458,6 +477,19 @@ export async function bulkImportSatis(req, res) {
             aciklama.substring(0, 255), id, new Date().toISOString().split('T')[0], companyId
           ]
         });
+      }
+
+      const bulkItems = Array.isArray(inv.items) && inv.items.length > 0
+        ? inv.items
+        : (Array.isArray(inv.stokKalemleri) ? inv.stokKalemleri : []);
+      if (bulkItems.length > 0) {
+        await stockSyncService.syncInvoiceStockMovements(companyId, {
+          faturaId: id,
+          faturaTipi: 'satis',
+          items: bulkItems,
+          faturaNo: faturaNo || 'BELGE',
+          faturaTarihi: islemTarihi,
+        }).catch(err => console.warn('Bulk satış stok senkronizasyon hatası:', err.message));
       }
 
       if (faturaNo) existingNos.add(faturaNo.toLowerCase());

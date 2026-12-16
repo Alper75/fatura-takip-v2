@@ -183,7 +183,7 @@ export function useFaturalar({
     ));
 
     try {
-      await apiFetch(`/api/satis-faturalari/${id}`, {
+      const res = await apiFetch(`/api/satis-faturalari/${id}`, {
         method: 'PUT',
         body: JSON.stringify({
           faturaNo: formData.faturaNo,
@@ -207,8 +207,12 @@ export function useFaturalar({
           depoId: formData.depoId
         })
       });
+      if (!res || res.success === false) {
+        throw new Error(res?.message || 'Satış faturası güncellenemedi');
+      }
     } catch (e) {
       console.error('Satış fatura güncellenemedi:', e);
+      throw e;
     }
   }, []);
 

@@ -398,7 +398,7 @@ export function SatisMaliyetDetayModal({
                                     </div>
                                     <div className="font-medium text-slate-800">
                                       {a.miktar} × {formatTL(a.birim_maliyet)} ={' '}
-                                      <strong className="text-slate-900">{formatTL(a.toplam_maliyet)}</strong>
+                                      <strong className="text-slate-900">{formatTL(a.toplam_maliyet ?? a.tutar)}</strong>
                                     </div>
                                   </div>
                                 );

@@ -410,10 +410,12 @@ export function parseUblDocument(xmlOrObj, options = {}) {
       getText(l?.['Item']?.['BuyersItemIdentification']?.['ID']).trim() ||
       'Mal/Hizmet';
 
-    const barcode =
-      getText(l?.['Item']?.['SellersItemIdentification']?.['ID']).trim() ||
-      getText(l?.['Item']?.['StandardItemIdentification']?.['ID']).trim() ||
-      '';
+    const sellerCode = getText(l?.['Item']?.['SellersItemIdentification']?.['ID']).trim();
+    const buyerCode = getText(l?.['Item']?.['BuyersItemIdentification']?.['ID']).trim();
+    const stdCode = getText(l?.['Item']?.['StandardItemIdentification']?.['ID']).trim();
+    const mfgCode = getText(l?.['Item']?.['ManufacturersItemIdentification']?.['ID']).trim();
+    const barcode = stdCode || sellerCode || buyerCode || mfgCode || '';
+    const stokKodu = sellerCode || buyerCode || stdCode || mfgCode || '';
 
     return {
       name: itemName,
@@ -425,6 +427,7 @@ export function parseUblDocument(xmlOrObj, options = {}) {
       birimFiyat: netUnitPrice,
       lineTotal: r2(lineExtTry),
       barcode,
+      stokKodu,
     };
   });
 

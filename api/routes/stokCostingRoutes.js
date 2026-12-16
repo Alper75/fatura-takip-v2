@@ -36,7 +36,7 @@ router.get('/api/stok/fatura-hareketleri/:faturaId', authMiddleware, async (req,
             FROM stok_hareketler sh
             LEFT JOIN stok_urunler u ON u.id = sh.urun_id AND u.company_id = sh.company_id
             WHERE sh.company_id = ? AND sh.bagli_fatura_id = ? AND (sh.iptal IS NULL OR sh.iptal = 0)
-            ORDER BY sh.created_at ASC`,
+            ORDER BY sh.rowid ASC`,
       args: [req.user.companyId, req.params.faturaId]
     });
     res.json({ success: true, data: rs.rows });
@@ -54,7 +54,7 @@ router.get('/api/stok/tahsisler', authMiddleware, async (req, res) => {
     const { faturaId, cikisHareketId, girisHareketId } = req.query;
 
     let sql = `
-      SELECT t.*,
+      SELECT t.*, t.tutar as toplam_maliyet,
              sh_out.bagli_fatura_id as satis_fatura_id, sh_out.kalem_ref, sh_out.satis_birim_fiyat, sh_out.tarih as cikis_tarihi,
              sf.fatura_no as satis_fatura_no, sf.ad as musteri_ad, sf.soyad as musteri_soyad,
              sh_in.tarih as alis_tarihi, sh_in.referans_no as giris_ref_no, sh_in.tip as giris_tipi, sh_in.kaynak_tipi as giris_kaynak,
@@ -1005,8 +1005,8 @@ router.get('/api/stok/rapor/fifo-partiler', authMiddleware, async (req, res) => 
     let sql = `
       SELECT sh.id as giris_hareket_id, sh.urun_id, sh.depo_id, sh.tip, sh.miktar,
              sh.birim_fiyat, sh.birim_maliyet, sh.tarih, sh.referans_no, sh.kaynak_tipi,
-             sh.bagli_fatura_id, sh.created_at,
-             u.urun_adi, u.stok_kodu, u.birim,
+             sh.bagli_fatura_id,
+             u.urun_adi, u.stok_kodu, COALESCE(u.ana_birim, 'Adet') as birim,
              d.ad as depo_adi,
              af.fatura_no as alis_fatura_no, af.tedarikci_adi,
              fi.islem_no as faturasiz_no, fi.taraf_adi as faturasiz_taraf
@@ -1034,12 +1034,12 @@ router.get('/api/stok/rapor/fifo-partiler', authMiddleware, async (req, res) => 
     } else if (kaynak === 'FATURASIZ') {
       sql += " AND sh.kaynak_tipi = 'FATURASIZ'";
     }
-    sql += ' ORDER BY sh.tarih DESC, sh.created_at DESC';
+    sql += ' ORDER BY sh.tarih DESC, sh.rowid DESC';
 
     const [lotRs, allocRs] = await Promise.all([
       client.execute({ sql, args }),
       client.execute({
-        sql: `SELECT t.giris_hareket_id, t.cikis_hareket_id, t.miktar, t.birim_maliyet, t.toplam_maliyet, t.tahsis_tipi,
+        sql: `SELECT t.giris_hareket_id, t.cikis_hareket_id, t.miktar, t.birim_maliyet, t.tutar as toplam_maliyet, t.tahsis_tipi,
                      sh_out.tarih as satis_tarihi, sh_out.kaynak_tipi as satis_kaynak,
                      sf.fatura_no as satis_fatura_no, sf.ad as musteri_ad, sf.soyad as musteri_soyad,
                      fi.islem_no as faturasiz_satis_no, fi.taraf_adi as faturasiz_musteri
@@ -1141,10 +1141,12 @@ router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) =>
 
     const [urunRs, movRs, allocRs] = await Promise.all([
       client.execute({
-        sql: `SELECT id, stok_kodu, urun_adi, kategori, birim, COALESCE(urun_tipi, 'STOK') as urun_tipi
-              FROM stok_urunler
-              WHERE company_id = ? AND COALESCE(urun_tipi, 'STOK') = 'STOK'
-              ORDER BY urun_adi ASC`,
+        sql: `SELECT u.id, u.stok_kodu, u.urun_adi, COALESCE(sk.ad, 'Genel') as kategori,
+                     COALESCE(u.ana_birim, 'Adet') as birim, COALESCE(u.urun_tipi, 'STOK') as urun_tipi
+              FROM stok_urunler u
+              LEFT JOIN stok_kategoriler sk ON sk.id = u.kategori_id AND sk.company_id = u.company_id
+              WHERE u.company_id = ? AND COALESCE(u.urun_tipi, 'STOK') = 'STOK'
+              ORDER BY u.urun_adi ASC`,
         args: [companyId],
       }),
       client.execute({
@@ -1154,7 +1156,7 @@ router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) =>
               LEFT JOIN stok_depolar d ON d.id = sh.depo_id AND d.company_id = sh.company_id
               WHERE sh.company_id = ? AND (sh.iptal IS NULL OR sh.iptal = 0)
                 ${depoId ? 'AND sh.depo_id = ?' : ''}
-              ORDER BY sh.tarih ASC, sh.created_at ASC`,
+              ORDER BY sh.tarih ASC, sh.rowid ASC`,
         args: [companyId, ...(depoId ? [depoId] : [])],
       }),
       client.execute({
@@ -1273,6 +1275,154 @@ router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) =>
         byProduct,
         byWarehouse,
       },
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+// ============================================================
+// 11. GEÇMİŞ OTOMATİK SATIŞ FATURALARININ STOK & FIFO BAĞLANTISINI TAMAMLAMA
+// ============================================================
+router.post('/api/stok/otomatik-satis-eslestir', authMiddleware, async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const { faturaId } = req.body || {};
+
+    // Henüz stok hareketi olmayan ve gib_uuid'si bulunan satış faturalarını bul
+    const invRs = await client.execute({
+      sql: `SELECT sf.id, sf.fatura_no, sf.fatura_tarihi, sf.gib_uuid, sf.fatura_tipi,
+                   sf.para_birimi, sf.doviz_kuru, sf.aciklama, sf.adres
+            FROM satis_faturalari sf
+            WHERE sf.company_id = ?
+              AND sf.gib_uuid IS NOT NULL AND TRIM(sf.gib_uuid) != ''
+              ${faturaId ? 'AND sf.id = ?' : ''}
+              AND NOT EXISTS (
+                SELECT 1 FROM stok_hareketler sh
+                WHERE sh.company_id = sf.company_id
+                  AND sh.bagli_fatura_id = sf.id
+                  AND (sh.iptal IS NULL OR sh.iptal = 0)
+              )
+            ORDER BY sf.fatura_tarihi ASC`,
+      args: faturaId ? [companyId, faturaId] : [companyId],
+    });
+
+    if (invRs.rows.length === 0) {
+      return res.json({
+        success: true,
+        matchedCount: 0,
+        totalChecked: 0,
+        message: 'Stok bağlantısı eksik otomatik e-Fatura/e-Arşiv satış kaydı bulunmuyor.',
+      });
+    }
+
+    const setRs = await client.execute({
+      sql: `SELECT setting_key, setting_value FROM company_settings
+            WHERE company_id = ? AND setting_key IN (
+              'elogo_username', 'elogo_password', 'elogo_is_test',
+              'uyumsoft_username', 'uyumsoft_password', 'uyumsoft_is_test',
+              'gib_username', 'gib_password'
+            )`,
+      args: [companyId],
+    });
+    const settings = {};
+    for (const r of setRs.rows) settings[r.setting_key] = r.setting_value;
+
+    const { parseUblArchiveOrXmlAsync } = await import('../services/ublParser.js');
+    let elogo = null;
+    let uyumsoft = null;
+
+    if (settings.elogo_username && settings.elogo_password) {
+      const { ElogoClient } = await import('../services/elogoClient.js');
+      elogo = new ElogoClient(settings.elogo_username, settings.elogo_password, settings.elogo_is_test === 'true');
+    }
+    if (settings.uyumsoft_username && settings.uyumsoft_password) {
+      const { UyumsoftClient } = await import('../services/uyumsoftClient.js');
+      uyumsoft = new UyumsoftClient(settings.uyumsoft_username, settings.uyumsoft_password, settings.uyumsoft_is_test === 'true');
+    }
+
+    let matchedCount = 0;
+    const providerErrors = new Set();
+
+    try {
+      for (const inv of invRs.rows) {
+        const uuid = String(inv.gib_uuid || '').trim();
+        if (!uuid) continue;
+
+        let ublDoc = null;
+
+        if (elogo) {
+          const dRes = await elogo.getDocumentData(uuid);
+          if (dRes.success && dRes.data?.document?.binaryData?.Value) {
+            ublDoc = await parseUblArchiveOrXmlAsync(dRes.data.document.binaryData.Value, {
+              direction: 'outgoing',
+              defaultDocNo: inv.fatura_no || '',
+              uuid,
+            });
+          } else if (dRes.message) {
+            providerErrors.add(`eLogo: ${dRes.message}`);
+          }
+        }
+
+        if (!ublDoc && uyumsoft) {
+          const dRes = await uyumsoft.getDocumentData(uuid, 1);
+          if (dRes.success && dRes.data?.document?.binaryData?.Value) {
+            ublDoc = await parseUblArchiveOrXmlAsync(dRes.data.document.binaryData.Value, {
+              direction: 'outgoing',
+              defaultDocNo: inv.fatura_no || '',
+              uuid,
+            });
+          } else if (dRes.message) {
+            providerErrors.add(`Uyumsoft: ${dRes.message}`);
+          }
+        }
+
+        if (ublDoc && Array.isArray(ublDoc.items) && ublDoc.items.length > 0) {
+          await stockSyncService.syncInvoiceStockMovements(companyId, {
+            faturaId: inv.id,
+            faturaTipi: 'satis',
+            isIade: inv.fatura_tipi === 'IADE',
+            items: ublDoc.items,
+            faturaNo: inv.fatura_no,
+            faturaTarihi: inv.fatura_tarihi,
+            paraBirimi: inv.para_birimi || ublDoc.paraBirimi || 'TRY',
+            dovizKuru: Number(inv.doviz_kuru) || Number(ublDoc.dovizKuru) || 1,
+          });
+
+          if ((!inv.adres && ublDoc.customer?.address) || (inv.aciklama && inv.aciklama.startsWith('Otomatik Satış Faturası') && ublDoc.faturaAciklama)) {
+            await client.execute({
+              sql: `UPDATE satis_faturalari
+                    SET adres = COALESCE(adres, ?),
+                        aciklama = ?
+                    WHERE id = ? AND company_id = ?`,
+              args: [
+                ublDoc.customer?.address || null,
+                ublDoc.faturaAciklama ? `${ublDoc.faturaAciklama} (${inv.fatura_no})` : inv.aciklama,
+                inv.id,
+                companyId,
+              ],
+            });
+          }
+
+          matchedCount++;
+        }
+      }
+    } finally {
+      if (elogo) await elogo.logout().catch(() => {});
+    }
+
+    const errList = Array.from(providerErrors);
+    let message = `${matchedCount} / ${invRs.rows.length} satış faturasının XML kalemleri çekilerek stok ve FIFO maliyetleriyle eşleştirildi.`;
+    if (matchedCount === 0 && errList.length > 0) {
+      message = `Entegratörden XML kalemleri çekilemedi (${errList.join(' | ')}). Faturayı düzenleyip kalemi elle seçebilir veya entegratör bakiyesini kontrol edebilirsiniz.`;
+    }
+
+    res.json({
+      success: matchedCount > 0 || errList.length === 0,
+      matchedCount,
+      totalChecked: invRs.rows.length,
+      providerErrors: errList,
+      message,
     });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });

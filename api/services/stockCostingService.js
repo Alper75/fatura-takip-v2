@@ -655,7 +655,7 @@ class StockCostingService {
       sql += ' AND sh.depo_id = ?';
       args.push(depoId);
     }
-    sql += ' ORDER BY sh.tarih ASC, sh.created_at ASC';
+    sql += ' ORDER BY sh.tarih ASC, sh.rowid ASC';
 
     const rs = await client.execute({ sql, args });
     const mapped = rs.rows.map((r) => {

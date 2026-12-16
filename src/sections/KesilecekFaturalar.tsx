@@ -1,27 +1,27 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { 
-  FilePlus, 
-  Search, 
-  Trash2, 
-  Download, 
+import {
+  FilePlus,
+  Search,
+  Trash2,
+  Download,
   Upload,
-  CheckCircle2, 
-  AlertCircle, 
-  Plus, 
-  Send, 
-  ShieldCheck, 
+  CheckCircle2,
+  AlertCircle,
+  Plus,
+  Send,
+  ShieldCheck,
   Loader2,
   Package,
   FileText,
@@ -80,19 +80,19 @@ const newKalem = (): FaturaKalemi => ({
 
 // GIB Portal'daki fatura tipleriyle birebir
 const FATURA_TIPI_SECENEKLERI = [
-  { value: 'SATIS',             label: 'SATIŞ' },
-  { value: 'IADE',              label: 'GENEL İADE' },
-  { value: 'TEVKIFAT',          label: 'TEVKİFAT' },
-  { value: 'TEVKIFATIADE',      label: 'TEVKİFAT İADE' },
-  { value: 'ISTISNA',           label: 'İSTİSNA' },
-  { value: 'OZELMATRAH',        label: 'ÖZEL MATRAH' },
-  { value: 'IHRACKAYITLI',      label: 'İHRAÇ KAYITLI' },
-  { value: 'KONAKLAMAVERGISI',  label: 'KONAKLAMA VERGİSİ' },
-  { value: 'YTBSATIS',          label: 'YATIRIM TEŞVİK SATIŞ' },
-  { value: 'YTBISTISNA',        label: 'YATIRIM TEŞVİK İSTİSNA' },
-  { value: 'YTBIADE',           label: 'YATIRIM TEŞVİK İADE' },
-  { value: 'YTBTEVKIFAT',       label: 'YATIRIM TEŞVİK TEVKİFAT' },
-  { value: 'YTBTEVKIFATIADE',   label: 'YATIRIM TEŞVİK TEVKİFAT İADE' },
+  { value: 'SATIS', label: 'SATIŞ' },
+  { value: 'IADE', label: 'GENEL İADE' },
+  { value: 'TEVKIFAT', label: 'TEVKİFAT' },
+  { value: 'TEVKIFATIADE', label: 'TEVKİFAT İADE' },
+  { value: 'ISTISNA', label: 'İSTİSNA' },
+  { value: 'OZELMATRAH', label: 'ÖZEL MATRAH' },
+  { value: 'IHRACKAYITLI', label: 'İHRAÇ KAYITLI' },
+  { value: 'KONAKLAMAVERGISI', label: 'KONAKLAMA VERGİSİ' },
+  { value: 'YTBSATIS', label: 'YATIRIM TEŞVİK SATIŞ' },
+  { value: 'YTBISTISNA', label: 'YATIRIM TEŞVİK İSTİSNA' },
+  { value: 'YTBIADE', label: 'YATIRIM TEŞVİK İADE' },
+  { value: 'YTBTEVKIFAT', label: 'YATIRIM TEŞVİK TEVKİFAT' },
+  { value: 'YTBTEVKIFATIADE', label: 'YATIRIM TEŞVİK TEVKİFAT İADE' },
 ];
 
 // GIB'in desteklediği birim kodları
@@ -102,8 +102,8 @@ const BIRIM_KODLARI = [
   { value: 'DAY', label: 'Gün' },
   { value: 'MON', label: 'Ay' },
   { value: 'ANN', label: 'Yıl' },
-  { value: 'PA',  label: 'Paket' },
-  { value: 'BX',  label: 'Kutu' },
+  { value: 'PA', label: 'Paket' },
+  { value: 'BX', label: 'Kutu' },
   { value: 'KGM', label: 'Kilogram (kg)' },
   { value: 'GRM', label: 'Gram (g)' },
   { value: 'LTR', label: 'Litre (lt)' },
@@ -116,7 +116,7 @@ const BIRIM_KODLARI = [
 
 // KDV Tevkifat oranları (%)
 const TEVKIFAT_ORAN_SECENEKLERI = [
-  { value: 0,  label: 'Yok' },
+  { value: 0, label: 'Yok' },
   { value: 20, label: '%20 (2/10)' },
   { value: 30, label: '%30 (3/10)' },
   { value: 40, label: '%40 (4/10)' },
@@ -191,10 +191,10 @@ const STOPAJ_TIPI_SECENEKLERI = [
 ];
 
 export function KesilecekFaturalar() {
-  const { 
-    kesilecekFaturalar, 
-    addKesilecekFatura, 
-    updateKesilecekFatura, 
+  const {
+    kesilecekFaturalar,
+    addKesilecekFatura,
+    updateKesilecekFatura,
     deleteKesilecekFatura,
     openSatisDrawer,
     cariler,
@@ -258,12 +258,12 @@ export function KesilecekFaturalar() {
 
   const extractGibAmount = (g: any) => {
     if (!g) return 0;
-    const raw = g.odenecek 
-      ?? g.odenecekTutar 
-      ?? g.belgeTutari 
-      ?? g.faturaTutari 
-      ?? g.toplamTutar 
-      ?? g.vergilerDahilToplamTutar 
+    const raw = g.odenecek
+      ?? g.odenecekTutar
+      ?? g.belgeTutari
+      ?? g.faturaTutari
+      ?? g.toplamTutar
+      ?? g.vergilerDahilToplamTutar
       ?? g.genelToplam
       ?? g.toplam
       ?? g.tutar;
@@ -446,7 +446,7 @@ export function KesilecekFaturalar() {
           if (finalPass) localStorage.setItem(gibPassKey, finalPass);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       cancelled = true;
@@ -637,7 +637,7 @@ export function KesilecekFaturalar() {
       const bFiyat = Number(k.birimFiyat) || 0;
       const miktar = Number(k.miktar) || 0;
       const kOran = Number(k.kdvOrani) || 0;
-      
+
       let matrah = 0, kdv = 0;
       if (form.kdvHesaplamaTipi === 'DAHIL') {
         const kdvDahilToplam = bFiyat * miktar;
@@ -647,22 +647,22 @@ export function KesilecekFaturalar() {
         matrah = bFiyat * miktar;
         kdv = matrah * (kOran / 100);
       }
-      
-      return { 
-        matrah: sum.matrah + matrah, 
-        kdv: sum.kdv + kdv, 
-        toplam: sum.toplam + matrah + kdv 
+
+      return {
+        matrah: sum.matrah + matrah,
+        kdv: sum.kdv + kdv,
+        toplam: sum.toplam + matrah + kdv
       };
     }, { matrah: 0, kdv: 0, toplam: 0 });
   }, [kalemler, form.kdvHesaplamaTipi]);
 
   const resolvedInvoices = useMemo(() => {
     const searchLower = searchTerm.toLowerCase();
-    
+
     if (activeTab === 'bekleyen') {
       const pending = (kesilecekFaturalar || []).filter(f => f.durum !== 'kesildi');
-      const filtered = pending.filter(f => 
-        String(f.ad || "").toLowerCase().includes(searchLower) || 
+      const filtered = pending.filter(f =>
+        String(f.ad || "").toLowerCase().includes(searchLower) ||
         String(f.soyad || "").toLowerCase().includes(searchLower) ||
         String(f.vknTckn || "").toLowerCase().includes(searchLower)
       );
@@ -710,7 +710,7 @@ export function KesilecekFaturalar() {
       });
 
       let combined: any[] = [...filteredPlanCut, ...realSales];
-      
+
       // Tarih Filtresi (Kesilenler)
       if (kesilenStartDate) {
         combined = combined.filter(f => {
@@ -726,8 +726,8 @@ export function KesilecekFaturalar() {
       }
 
       return combined
-        .filter(f => 
-          String(f.ad || "").toLowerCase().includes(searchLower) || 
+        .filter(f =>
+          String(f.ad || "").toLowerCase().includes(searchLower) ||
           String(f.soyad || "").toLowerCase().includes(searchLower) ||
           String(f.vknTckn || "").toLowerCase().includes(searchLower) ||
           String(f.faturaNo || "").toLowerCase().includes(searchLower)
@@ -759,11 +759,11 @@ export function KesilecekFaturalar() {
     const cutPlan = (kesilecekFaturalar || []).filter(f => f.durum === 'kesildi');
     const cutSales = satisFaturalari || [];
     const cutTotal = cutPlan.reduce((sum, f) => sum + (Number(f.tutar) || 0), 0) +
-                     cutSales.reduce((sum, s: any) => sum + (parseFloat(s.alinanUcret) || 0), 0);
+      cutSales.reduce((sum, s: any) => sum + (parseFloat(s.alinanUcret) || 0), 0);
     const cutCount = cutPlan.length + cutSales.length;
 
     const matchedNoCount = cutPlan.filter(f => f.faturaNo && f.faturaNo !== 'Taslak').length +
-                           cutSales.filter(s => s.faturaNo).length;
+      cutSales.filter(s => s.faturaNo).length;
 
     return {
       pendingCount: pendingList.length,
@@ -802,7 +802,7 @@ export function KesilecekFaturalar() {
         warnings.push(`"${inv.ad}": Tutar 0 TL olamaz`);
       }
       const hasTev = (inv.kalemler || []).some((k: any) => parseFloat(k.tevkifatOrani) > 0 || k.tevkifatKodu) ||
-                     parseFloat(inv.tevkifatOrani as any) > 0;
+        parseFloat(inv.tevkifatOrani as any) > 0;
       if (hasTev) tevkifatCount++;
 
       const hasStp = parseFloat(inv.stopajOrani as any) > 0 || inv.stopajTipi;
@@ -866,7 +866,7 @@ export function KesilecekFaturalar() {
   const revertToPending = async (invoiceIds: string[]) => {
     if (!invoiceIds || invoiceIds.length === 0) return;
     const count = invoiceIds.length;
-    
+
     try {
       for (const invId of invoiceIds) {
         const inv = resolvedInvoices.find((f: any) => f.id === invId);
@@ -897,7 +897,7 @@ export function KesilecekFaturalar() {
         }
 
         // 2. Varsa bağlı satış faturasını sil (mükerrerliği önlemek için)
-        const matchingSales = (satisFaturalari || []).find((sf: any) => 
+        const matchingSales = (satisFaturalari || []).find((sf: any) =>
           sf.id === invId || (inv.gibUuid && sf.gibUuid === inv.gibUuid) || (inv.faturaNo && sf.faturaNo === inv.faturaNo)
         );
         if (matchingSales) {
@@ -905,7 +905,7 @@ export function KesilecekFaturalar() {
         }
 
         // 3. Varsa bağlı cari hareketi sil
-        const matchingHareket = (cariHareketler || []).find((ch: any) => 
+        const matchingHareket = (cariHareketler || []).find((ch: any) =>
           ch.bagliFaturaId === invId || (matchingSales && ch.bagliFaturaId === matchingSales.id)
         );
         if (matchingHareket) {
@@ -926,7 +926,7 @@ export function KesilecekFaturalar() {
   const handleBulkDelete = async () => {
     const isBekleyen = activeTab === 'bekleyen';
     const selectedIds = isBekleyen ? selectedInvoiceIdsForGib : selectedKesilenIds;
-    
+
     if (!selectedIds || selectedIds.length === 0) {
       toast.warning('Lütfen silmek istediğiniz faturaları seçin.');
       return;
@@ -949,7 +949,7 @@ export function KesilecekFaturalar() {
         }
 
         // 2. Satış faturasında varsa sil
-        const matchingSales = (satisFaturalari || []).find((sf: any) => 
+        const matchingSales = (satisFaturalari || []).find((sf: any) =>
           sf.id === invId || (inv?.gibUuid && sf.gibUuid === inv.gibUuid) || (inv?.faturaNo && sf.faturaNo === inv.faturaNo)
         );
         if (matchingSales) {
@@ -959,7 +959,7 @@ export function KesilecekFaturalar() {
         }
 
         // 3. Varsa bağlı cari hareketi sil
-        const matchingHareket = (cariHareketler || []).find((ch: any) => 
+        const matchingHareket = (cariHareketler || []).find((ch: any) =>
           ch.bagliFaturaId === invId || (matchingSales && ch.bagliFaturaId === matchingSales.id)
         );
         if (matchingHareket) {
@@ -1078,8 +1078,8 @@ export function KesilecekFaturalar() {
     const targets = (customTargets && customTargets.length > 0)
       ? customTargets
       : (selectedKesilenIds.length > 0
-          ? resolvedInvoices.filter((f: any) => selectedKesilenIds.includes(f.id))
-          : resolvedInvoices);
+        ? resolvedInvoices.filter((f: any) => selectedKesilenIds.includes(f.id))
+        : resolvedInvoices);
 
     if (targets.length === 0) {
       toast.info('Sistemde eşleştirilecek kesilmiş fatura bulunamadı.');
@@ -1106,12 +1106,12 @@ export function KesilecekFaturalar() {
 
     const extractGibAmount = (g: any) => {
       if (!g) return 0;
-      const raw = g.odenecek 
-        ?? g.odenecekTutar 
-        ?? g.belgeTutari 
-        ?? g.faturaTutari 
-        ?? g.toplamTutar 
-        ?? g.vergilerDahilToplamTutar 
+      const raw = g.odenecek
+        ?? g.odenecekTutar
+        ?? g.belgeTutari
+        ?? g.faturaTutari
+        ?? g.toplamTutar
+        ?? g.vergilerDahilToplamTutar
         ?? g.genelToplam
         ?? g.toplam
         ?? g.tutar;
@@ -1441,7 +1441,7 @@ export function KesilecekFaturalar() {
       toast.info('Otomatik sorgulama için lütfen önce Toplu Gönder veya GİB\'den Çek menüsünden bir kez GİB şifrenizi girin.');
       return;
     }
-    
+
     setIsVknLoading(true);
     try {
       const apiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/recipient-info' : '/api/gib/recipient-info';
@@ -1451,7 +1451,7 @@ export function KesilecekFaturalar() {
         body: JSON.stringify({ credentials: gibCredentials, vknTckn: form.vknTckn })
       });
       const result = await response.json();
-      
+
       if (result.success && result.data) {
         setForm(prev => ({
           ...prev,
@@ -1653,22 +1653,22 @@ export function KesilecekFaturalar() {
   };
 
   const downloadTemplate = () => {
-    const template = [{ 
-      'Ad (veya Firma)': 'Örnek A.Ş.', 
-      'Soyad (Şahıs ise)': '', 
-      'VKN / TCKN': '1234567890', 
-      'Vergi Dairesi': 'Kadıköy', 
-      'Adres': 'Kadıköy / İstanbul', 
-      'İl': 'İstanbul', 
-      'İlçe': 'Kadıköy', 
-      'Fatura Tarihi (GG.AA.YYYY)': new Date().toLocaleDateString('tr-TR'), 
+    const template = [{
+      'Ad (veya Firma)': 'Örnek A.Ş.',
+      'Soyad (Şahıs ise)': '',
+      'VKN / TCKN': '1234567890',
+      'Vergi Dairesi': 'Kadıköy',
+      'Adres': 'Kadıköy / İstanbul',
+      'İl': 'İstanbul',
+      'İlçe': 'Kadıköy',
+      'Fatura Tarihi (GG.AA.YYYY)': new Date().toLocaleDateString('tr-TR'),
       'Ürün/Hizmet Adı': 'Sistem Bakım Ücreti',
       'Miktar': '1',
       'Birim Fiyat': '1500.50',
-      'Tutar': '1500.50', 
-      'KDV Oranı': '20', 
-      'KDV Dahil mi? (E/H)': 'E', 
-      'Açıklama': 'Aylık bakım' 
+      'Tutar': '1500.50',
+      'KDV Oranı': '20',
+      'KDV Dahil mi? (E/H)': 'E',
+      'Açıklama': 'Aylık bakım'
     }];
     const ws = XLSX.utils.json_to_sheet(template);
     const wb = XLSX.utils.book_new();
@@ -1955,7 +1955,7 @@ export function KesilecekFaturalar() {
         data.forEach((row: any) => {
           let parsedDate = new Date().toISOString().split('T')[0];
           const rowDate = row['Fatura Tarihi (GG.AA.YYYY)'];
-          
+
           if (rowDate) {
             if (typeof rowDate === 'number') {
               const dateObj = new Date(Math.round((rowDate - 25569) * 86400 * 1000));
@@ -1990,7 +1990,7 @@ export function KesilecekFaturalar() {
           const birimFiyat = parseFloat(String(row['Birim Fiyat'] || '0').replace(',', '.')) || 0;
           let tutar = parseFloat(String(row['Tutar'] || '0').replace(',', '.')) || 0;
           if (tutar === 0 && birimFiyat > 0) tutar = miktar * birimFiyat;
-          
+
           const urunAdi = row['Ürün/Hizmet Adı'] || row['Açıklama'] || 'Hizmet';
 
           addKesilecekFatura({
@@ -2032,9 +2032,9 @@ export function KesilecekFaturalar() {
         birimFiyat: k.birimFiyat || 0,
         urunAdi: k.ad || '',
       }));
-    
+
     const aciklamaList = (f.kalemler || []).map(k => `${k.miktar}x ${k.ad}`).join(', ');
-    
+
     openSatisDrawer({
       // Cari / Müşteri bilgileri
       ad: f.ad,
@@ -2061,9 +2061,19 @@ export function KesilecekFaturalar() {
         if (!silent) toast.info('Bu fatura zaten satış faturalarına aktarılmış.');
         return;
       }
-      
+
       const formattedDate = f.faturaTarihi || new Date().toISOString().split('T')[0];
-      
+      const stokKalemleriFromDraft = (f.kalemler || [])
+        .filter((k) => k.urunId || (k.ad && k.ad.trim()))
+        .map((k, idx) => ({
+          kalemRef: `${finalUuid || f.id}:L${idx + 1}`,
+          urunId: k.urunId || undefined,
+          urunAdi: k.ad || '',
+          name: k.ad || '',
+          miktar: Number(k.miktar) || 1,
+          birimFiyat: Number(k.birimFiyat) || 0,
+        }));
+
       await addSatisFatura({
         id: finalUuid || f.id || Date.now().toString(),
         gibUuid: finalUuid,
@@ -2084,6 +2094,7 @@ export function KesilecekFaturalar() {
         faturaNo: finalFaturaNo || '',
         aciklama: f.aciklama || 'Sistem üzerinden kesilip satışlara aktarıldı.',
         cariId: f.cariId,
+        stokKalemleri: stokKalemleriFromDraft,
       } as any);
 
       if (!silent) toast.success(`${finalFaturaNo || 'Fatura'} satış faturalarına aktarıldı.`);
@@ -2123,9 +2134,9 @@ export function KesilecekFaturalar() {
       const result = await response.json();
       const hasValidIdentifier = Boolean(result.data?.invoiceUUID || result.data?.invoiceNo);
       const isExplicitSuccess = response.ok && result.success && (
-        hasValidIdentifier || 
-        (result.message && (result.message.includes('başarı') || result.message.includes('oluşturuldu') || result.message.includes('imzalandı')) && 
-         !result.message.includes('kesemez') && !result.message.includes('Hata') && !result.message.includes('yetkisi yok'))
+        hasValidIdentifier ||
+        (result.message && (result.message.includes('başarı') || result.message.includes('oluşturuldu') || result.message.includes('imzalandı')) &&
+          !result.message.includes('kesemez') && !result.message.includes('Hata') && !result.message.includes('yetkisi yok'))
       );
 
       if (isExplicitSuccess) {
@@ -2133,7 +2144,7 @@ export function KesilecekFaturalar() {
         const newFaturaNo = result.data?.invoiceNo || undefined;
         toast.success(result.message + (newUuid ? ` (UUID: ${newUuid})` : ''));
         setIsGibModalOpen(false);
-        updateKesilecekFatura(selectedInvoiceForGib.id, { 
+        updateKesilecekFatura(selectedInvoiceForGib.id, {
           durum: 'kesildi',
           gibUuid: newUuid,
           faturaNo: newFaturaNo
@@ -2163,7 +2174,7 @@ export function KesilecekFaturalar() {
 
   const openGibModal = (f: KesilecekFatura) => {
     setSelectedInvoiceForGib(f);
-    
+
     // Akıllı Otomatik Tip Tespiti
     const hasKalemTev = (f.kalemler || []).some((k: any) => parseFloat(k.tevkifatOrani) > 0 || k.tevkifatKodu);
     const hasRootTev = parseFloat(f.tevkifatOrani as any) > 0 || f.tevkifatKodu;
@@ -2191,10 +2202,10 @@ export function KesilecekFaturalar() {
     setBulkStopajMode('KEEP');
     setBulkStopajOrani('20');
     setBulkDefaultTevkifatKodu('616');
-    setBulkGibProgress({ 
-      current: 0, 
-      total: chronologicallySortedSelected.length, 
-      successes: 0, 
+    setBulkGibProgress({
+      current: 0,
+      total: chronologicallySortedSelected.length,
+      successes: 0,
       errors: 0,
       currentInvoiceName: '',
       currentInvoiceDate: ''
@@ -2208,7 +2219,7 @@ export function KesilecekFaturalar() {
       toast.error('Lütfen GİB giriş bilgilerinizi girin.');
       return;
     }
-    
+
     if (chronologicallySortedSelected.length === 0) {
       toast.error('Lütfen gönderilecek faturaları seçin.');
       return;
@@ -2218,25 +2229,25 @@ export function KesilecekFaturalar() {
     let successes = 0;
     let errors = 0;
     const apiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/create-draft' : '/api/gib/create-draft';
-    
+
     try {
       // Faturaları kesinlikle ilk tarihten son tarihe (kronolojik sıra) göre gönder
       for (let i = 0; i < chronologicallySortedSelected.length; i++) {
         const inv = chronologicallySortedSelected[i];
-        
+
         // GİB oturum ve servis stabilitesi için faturalar arasına dinlenme koy (ilk fatura hariç)
         if (i > 0) {
           await new Promise(r => setTimeout(r, 1600));
         }
-        
-        setBulkGibProgress(prev => ({ 
-          ...prev, 
-          current: i + 1, 
+
+        setBulkGibProgress(prev => ({
+          ...prev,
+          current: i + 1,
           total: chronologicallySortedSelected.length,
           currentInvoiceName: `${inv.ad || ''} ${inv.soyad || ''}`.trim(),
           currentInvoiceDate: inv.faturaTarihi || ''
         }));
-        
+
         if (!inv || !inv.vknTckn) {
           errors++;
           continue;
@@ -2244,12 +2255,12 @@ export function KesilecekFaturalar() {
 
         // 1. Fatura Tipini Akıllı Belirle
         let resolvedFaturaTipi = 'SATIS';
-        const hasKalemTevkifat = (inv.kalemler || []).some((k: any) => 
+        const hasKalemTevkifat = (inv.kalemler || []).some((k: any) =>
           (parseFloat(k.tevkifatOrani) > 0) || Boolean(k.tevkifatKodu)
         );
-        const hasRootTevkifat = (parseFloat(inv.tevkifatOrani as any) > 0) || 
-                                (parseFloat(inv.tevkifatTutari as any) > 0) || 
-                                Boolean(inv.tevkifatKodu);
+        const hasRootTevkifat = (parseFloat(inv.tevkifatOrani as any) > 0) ||
+          (parseFloat(inv.tevkifatTutari as any) > 0) ||
+          Boolean(inv.tevkifatKodu);
 
         if (bulkFaturaTipi === 'AUTO') {
           if (inv.faturaTipi && inv.faturaTipi !== 'SATIS') {
@@ -2288,27 +2299,27 @@ export function KesilecekFaturalar() {
         // 3. Kalemlerdeki Tevkifat Kodunu ve Oranını Güvenceye Al
         const effectiveDefaultTevkifatKodu = inv.tevkifatKodu || bulkDefaultTevkifatKodu || '616';
         const isTevkifat = resolvedFaturaTipi === 'TEVKIFAT' || hasKalemTevkifat || hasRootTevkifat;
-        
-        const safeKalemler = (inv.kalemler && inv.kalemler.length > 0) 
+
+        const safeKalemler = (inv.kalemler && inv.kalemler.length > 0)
           ? inv.kalemler.map((k: any) => {
-              const kOran = parseFloat(k.tevkifatOrani) || 0;
-              const itemNeedsTevkifat = isTevkifat || kOran > 0;
-              return {
-                ...k,
-                tevkifatOrani: kOran > 0 ? kOran : (itemNeedsTevkifat ? (parseFloat(inv.tevkifatOrani as any) || 50) : 0),
-                tevkifatKodu: itemNeedsTevkifat ? (k.tevkifatKodu || effectiveDefaultTevkifatKodu) : ''
-              };
-            })
+            const kOran = parseFloat(k.tevkifatOrani) || 0;
+            const itemNeedsTevkifat = isTevkifat || kOran > 0;
+            return {
+              ...k,
+              tevkifatOrani: kOran > 0 ? kOran : (itemNeedsTevkifat ? (parseFloat(inv.tevkifatOrani as any) || 50) : 0),
+              tevkifatKodu: itemNeedsTevkifat ? (k.tevkifatKodu || effectiveDefaultTevkifatKodu) : ''
+            };
+          })
           : undefined;
-        
+
         let sentSuccessfully = false;
         let lastErrorMessage = '';
-        
+
         // Her fatura için en fazla 2 deneme (GİB anlık yoğunluğuna karşı otomatik kurtarma)
         for (let attempt = 1; attempt <= 2; attempt++) {
           if (attempt > 1) {
-            setBulkGibProgress(prev => ({ 
-              ...prev, 
+            setBulkGibProgress(prev => ({
+              ...prev,
               currentInvoiceName: `${inv.ad || ''} ${inv.soyad || ''} (Yeniden deneniyor...)`.trim()
             }));
             await new Promise(r => setTimeout(r, 2200));
@@ -2333,12 +2344,12 @@ export function KesilecekFaturalar() {
               }),
             });
             const result = await response.json();
-            
+
             const hasValidIdentifier = Boolean(result.data?.invoiceUUID || result.data?.invoiceNo);
             const isExplicitSuccess = response.ok && result.success && (
-              hasValidIdentifier || 
-              (result.message && (result.message.includes('başarı') || result.message.includes('oluşturuldu') || result.message.includes('imzalandı')) && 
-               !result.message.includes('kesemez') && !result.message.includes('Hata') && !result.message.includes('yetkisi yok'))
+              hasValidIdentifier ||
+              (result.message && (result.message.includes('başarı') || result.message.includes('oluşturuldu') || result.message.includes('imzalandı')) &&
+                !result.message.includes('kesemez') && !result.message.includes('Hata') && !result.message.includes('yetkisi yok'))
             );
 
             if (isExplicitSuccess) {
@@ -2346,7 +2357,7 @@ export function KesilecekFaturalar() {
               successes++;
               const newUuid = result.data?.invoiceUUID || undefined;
               const newFaturaNo = result.data?.invoiceNo || undefined;
-              updateKesilecekFatura(inv.id, { 
+              updateKesilecekFatura(inv.id, {
                 durum: 'kesildi',
                 gibUuid: newUuid,
                 faturaNo: newFaturaNo
@@ -2369,8 +2380,8 @@ export function KesilecekFaturalar() {
       }
     } finally {
       // Toplu gönderim bittiğinde veya durdurulduğunda GİB oturumunu güvenle kapat
-      setBulkGibProgress(prev => ({ 
-        ...prev, 
+      setBulkGibProgress(prev => ({
+        ...prev,
         currentInvoiceName: 'GİB portalından güvenli çıkış yapılıyor...',
         currentInvoiceDate: ''
       }));
@@ -2419,9 +2430,9 @@ export function KesilecekFaturalar() {
 
         const response = await fetch(apiUrl, {
           method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json', 
-            Authorization: `Bearer ${localStorage.getItem('token')}` 
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${localStorage.getItem('token')}`
           },
           body: JSON.stringify({
             credentials: gibFetchCredentials,
@@ -2469,8 +2480,8 @@ export function KesilecekFaturalar() {
 
   const handleDownloadGibPdf = async (inv: any) => {
     try {
-      const credentials = (gibFetchCredentials.username && gibFetchCredentials.password) 
-        ? gibFetchCredentials 
+      const credentials = (gibFetchCredentials.username && gibFetchCredentials.password)
+        ? gibFetchCredentials
         : (gibCredentials.username && gibCredentials.password) ? gibCredentials : null;
 
       if (!credentials) {
@@ -2483,9 +2494,9 @@ export function KesilecekFaturalar() {
       const apiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/download-pdf' : '/api/gib/download-pdf';
       const response = await fetch(apiUrl, {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json', 
-          Authorization: `Bearer ${localStorage.getItem('token')}` 
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('token')}`
         },
         body: JSON.stringify({
           credentials,
@@ -2529,9 +2540,9 @@ export function KesilecekFaturalar() {
         const detailsApiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/invoice-details' : '/api/gib/invoice-details';
         const detailsResponse = await fetch(detailsApiUrl, {
           method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json', 
-            Authorization: `Bearer ${localStorage.getItem('token')}` 
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${localStorage.getItem('token')}`
           },
           body: JSON.stringify({
             credentials: gibFetchCredentials,
@@ -2547,8 +2558,10 @@ export function KesilecekFaturalar() {
             if (detailsResult.aliciVknTckn) finalVkn = detailsResult.aliciVknTckn;
             if (detailsResult.tevkifatTutari) gibInv.tevkifatTutari = detailsResult.tevkifatTutari;
             if (detailsResult.stopajTutari) gibInv.stopajTutari = detailsResult.stopajTutari;
-              if (detailsResult.matrah) gibInv.matrah = detailsResult.matrah;
-              if (detailsResult.kdvTutari) gibInv.kdvTutari = detailsResult.kdvTutari;
+            if (detailsResult.matrah) gibInv.matrah = detailsResult.matrah;
+            if (detailsResult.kdvTutari) gibInv.kdvTutari = detailsResult.kdvTutari;
+            if (Array.isArray(detailsResult.items) && detailsResult.items.length > 0) gibInv.items = detailsResult.items;
+            if (detailsResult.faturaAciklama && !gibInv.aciklama) gibInv.aciklama = detailsResult.faturaAciklama;
           }
         }
       } catch (detailsErr) {
@@ -2561,17 +2574,17 @@ export function KesilecekFaturalar() {
 
       const parts = (gibInv.belgeTarihi || '').split(/-|\//);
       const formattedDate = parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : new Date().toISOString().split('T')[0];
-      
+
       const matchingCari = cariler.find(c => c.vknTckn === finalVkn);
       const cariId = matchingCari ? matchingCari.id : undefined;
 
       // Akıllı Cari Hafızası: Cari için daha önce tevkifatlı / normal faturada kullanılan 600 kodunu bul
       let learnedMuhasebeKodu = '';
       const isTevkifatli = Number(gibInv.tevkifatTutari || 0) > 0;
-      const previousInvoicesForCari = satisFaturalari.filter(sf => 
+      const previousInvoicesForCari = satisFaturalari.filter(sf =>
         (cariId && sf.cariId === cariId) || (finalVkn && sf.tcVkn === finalVkn)
       );
-      const matchSameType = previousInvoicesForCari.find(sf => 
+      const matchSameType = previousInvoicesForCari.find(sf =>
         isTevkifatli ? (Number(sf.tevkifatTutari || 0) > 0 && sf.muhasebeKodu) : (!(Number(sf.tevkifatTutari || 0) > 0) && sf.muhasebeKodu)
       );
       if (matchSameType && matchSameType.muhasebeKodu) {
@@ -2608,6 +2621,7 @@ export function KesilecekFaturalar() {
         faturaNo: gibInv.belgeNumarasi || '',
         aciklama: gibInv.aciklama || 'GİB e-Arşiv Portalından aktarıldı. Alıcı: ' + finalAliciUnvan,
         cariId: cariId,
+        stokKalemleri: Array.isArray(gibInv.items) ? gibInv.items : [],
       } as any);
 
       toast.success(`${gibInv.belgeNumarasi || 'Fatura'} başarıyla sisteme aktarıldı.`);
@@ -2634,9 +2648,9 @@ export function KesilecekFaturalar() {
           const detailsApiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/invoice-details' : '/api/gib/invoice-details';
           const detailsResponse = await fetch(detailsApiUrl, {
             method: 'POST',
-            headers: { 
-              'Content-Type': 'application/json', 
-              Authorization: `Bearer ${localStorage.getItem('token')}` 
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${localStorage.getItem('token')}`
             },
             body: JSON.stringify({
               credentials: gibFetchCredentials,
@@ -2654,6 +2668,8 @@ export function KesilecekFaturalar() {
               if (detailsResult.stopajTutari) gibInv.stopajTutari = detailsResult.stopajTutari;
               if (detailsResult.matrah) gibInv.matrah = detailsResult.matrah;
               if (detailsResult.kdvTutari) gibInv.kdvTutari = detailsResult.kdvTutari;
+              if (Array.isArray(detailsResult.items) && detailsResult.items.length > 0) gibInv.items = detailsResult.items;
+              if (detailsResult.faturaAciklama && !gibInv.aciklama) gibInv.aciklama = detailsResult.faturaAciklama;
               if (finalAmount === 0) {
                 console.error("GİB Parse Hatası Debug Bilgisi:", detailsResult);
                 toast.error(`Tutar bulunamadı! Detay: ${JSON.stringify(detailsResult.debugRegexMatches || {})}`);
@@ -2676,17 +2692,17 @@ export function KesilecekFaturalar() {
 
         const parts = (gibInv.belgeTarihi || '').split(/-|\//);
         const formattedDate = parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : new Date().toISOString().split('T')[0];
-        
+
         const matchingCariAll = cariler.find(c => c.vknTckn === finalVkn);
         const cariIdAll = matchingCariAll ? matchingCariAll.id : undefined;
 
         // Akıllı Cari Hafızası (Toplu aktarım için)
         let learnedMuhasebeKoduAll = '';
         const isTevkifatliAll = Number(gibInv.tevkifatTutari || 0) > 0;
-        const previousInvoicesForCariAll = satisFaturalari.filter(sf => 
+        const previousInvoicesForCariAll = satisFaturalari.filter(sf =>
           (cariIdAll && sf.cariId === cariIdAll) || (finalVkn && sf.tcVkn === finalVkn)
         );
-        const matchSameTypeAll = previousInvoicesForCariAll.find(sf => 
+        const matchSameTypeAll = previousInvoicesForCariAll.find(sf =>
           isTevkifatliAll ? (Number(sf.tevkifatTutari || 0) > 0 && sf.muhasebeKodu) : (!(Number(sf.tevkifatTutari || 0) > 0) && sf.muhasebeKodu)
         );
         if (matchSameTypeAll && matchSameTypeAll.muhasebeKodu) {
@@ -2723,13 +2739,14 @@ export function KesilecekFaturalar() {
           faturaNo: gibInv.belgeNumarasi || '',
           aciklama: gibInv.aciklama || 'GİB e-Arşiv Portalından aktarıldı. Alıcı: ' + finalAliciUnvan,
           cariId: cariIdAll,
+          stokKalemleri: Array.isArray(gibInv.items) ? gibInv.items : [],
         } as any);
         imported++;
       } catch (err) {
         console.error('Import error for ' + gibInv.belgeNumarasi, err);
       }
     }
-    
+
     setGibInvoices(prev => prev.map(inv => ({ ...inv, isImported: true })));
     toast.success(`${imported} yeni fatura başarıyla sisteme aktarıldı.`);
   };
@@ -2767,8 +2784,8 @@ export function KesilecekFaturalar() {
             onClick={() => setIsFormOpen(!isFormOpen)}
             className={cn(
               "gap-2 h-9 text-xs font-bold transition-all shadow-xs cursor-pointer",
-              isFormOpen 
-                ? "bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200" 
+              isFormOpen
+                ? "bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200"
                 : "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/20"
             )}
           >
@@ -2798,12 +2815,12 @@ export function KesilecekFaturalar() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem 
+              <DropdownMenuItem
                 onClick={() => {
                   setIsCrossCheckModalOpen(true);
                   setCrossCheckFileName('');
                   setCrossCheckResult({ totalUploaded: 0, matchedList: [], unmatchedList: [], isCalculated: false });
-                }} 
+                }}
                 className="cursor-pointer gap-2 text-xs font-semibold text-indigo-700 bg-indigo-50/50 hover:bg-indigo-50"
               >
                 <GitCompare className="w-3.5 h-3.5 text-indigo-600" />
@@ -2827,12 +2844,12 @@ export function KesilecekFaturalar() {
       {/* 2. KPI Metrik Özet Kartları */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         {/* Bekleyen Kartı */}
-        <div 
+        <div
           onClick={() => setActiveTab('bekleyen')}
           className={cn(
             "p-3.5 sm:p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden group",
-            activeTab === 'bekleyen' 
-              ? "bg-amber-50/70 border-amber-300 ring-2 ring-amber-200/80 shadow-xs" 
+            activeTab === 'bekleyen'
+              ? "bg-amber-50/70 border-amber-300 ring-2 ring-amber-200/80 shadow-xs"
               : "bg-white border-slate-200 hover:border-slate-300 shadow-2xs"
           )}
         >
@@ -2852,12 +2869,12 @@ export function KesilecekFaturalar() {
         </div>
 
         {/* Kesilen / Onaylanan Kartı */}
-        <div 
+        <div
           onClick={() => setActiveTab('kesilenler')}
           className={cn(
             "p-3.5 sm:p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden group",
-            activeTab === 'kesilenler' 
-              ? "bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-200/80 shadow-xs" 
+            activeTab === 'kesilenler'
+              ? "bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-200/80 shadow-xs"
               : "bg-white border-slate-200 hover:border-slate-300 shadow-2xs"
           )}
         >
@@ -2933,11 +2950,11 @@ export function KesilecekFaturalar() {
                     Müşteri bilgileri ve ürün/hizmet kalemlerini girin
                   </CardDescription>
                 </div>
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
-                  onClick={cancelEdit} 
-                  className="h-7 w-7 text-slate-400 hover:text-slate-700" 
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={cancelEdit}
+                  className="h-7 w-7 text-slate-400 hover:text-slate-700"
                   title="Formu Kapat"
                 >
                   <X className="w-4 h-4" />
@@ -2961,18 +2978,18 @@ export function KesilecekFaturalar() {
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="space-y-1">
                     <Label className="text-[11px] font-semibold">Firma Ünvanı / Ad *</Label>
-                    <Input value={form.ad} onChange={e => setForm({...form, ad: e.target.value})} className="h-8 text-xs" />
+                    <Input value={form.ad} onChange={e => setForm({ ...form, ad: e.target.value })} className="h-8 text-xs" />
                   </div>
                   <div className="space-y-1">
                     <Label className="text-[11px] font-semibold">Soyad</Label>
-                    <Input value={form.soyad} onChange={e => setForm({...form, soyad: e.target.value})} className="h-8 text-xs" />
+                    <Input value={form.soyad} onChange={e => setForm({ ...form, soyad: e.target.value })} className="h-8 text-xs" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="space-y-1">
                     <Label className="text-[11px] font-semibold">VKN / TCKN *</Label>
                     <div className="flex gap-1">
-                      <Input value={form.vknTckn} onChange={e => setForm({...form, vknTckn: e.target.value})} className="h-8 text-xs font-mono" />
+                      <Input value={form.vknTckn} onChange={e => setForm({ ...form, vknTckn: e.target.value })} className="h-8 text-xs font-mono" />
                       <Button type="button" onClick={handleVknLookup} disabled={isVknLoading} variant="outline" className="h-8 px-2 shrink-0 bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100" title="GİB'den Müşteri Sorgula">
                         {isVknLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
                       </Button>
@@ -2980,24 +2997,24 @@ export function KesilecekFaturalar() {
                   </div>
                   <div className="space-y-1">
                     <Label className="text-[11px] font-semibold">Vergi Dairesi</Label>
-                    <Input value={form.vergiDairesi} onChange={e => setForm({...form, vergiDairesi: e.target.value})} className="h-8 text-xs" />
+                    <Input value={form.vergiDairesi} onChange={e => setForm({ ...form, vergiDairesi: e.target.value })} className="h-8 text-xs" />
                   </div>
                 </div>
                 <div className="space-y-1">
                   <Label className="text-[11px] font-semibold">Fatura Tarihi</Label>
-                  <Input type="date" value={form.faturaTarihi} onChange={e => setForm({...form, faturaTarihi: e.target.value})} className="h-8 text-xs" />
+                  <Input type="date" value={form.faturaTarihi} onChange={e => setForm({ ...form, faturaTarihi: e.target.value })} className="h-8 text-xs" />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-[11px] font-semibold">Tam Adres</Label>
-                  <Input value={form.adres} onChange={e => setForm({...form, adres: e.target.value})} className="h-8 text-xs" />
+                  <Input value={form.adres} onChange={e => setForm({ ...form, adres: e.target.value })} className="h-8 text-xs" />
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1"><Label className="text-[11px] font-semibold">İl</Label><Input value={form.il} onChange={e => setForm({...form, il: e.target.value})} className="h-8 text-xs" /></div>
-                  <div className="space-y-1"><Label className="text-[11px] font-semibold">İlçe</Label><Input value={form.ilce} onChange={e => setForm({...form, ilce: e.target.value})} className="h-8 text-xs" /></div>
+                  <div className="space-y-1"><Label className="text-[11px] font-semibold">İl</Label><Input value={form.il} onChange={e => setForm({ ...form, il: e.target.value })} className="h-8 text-xs" /></div>
+                  <div className="space-y-1"><Label className="text-[11px] font-semibold">İlçe</Label><Input value={form.ilce} onChange={e => setForm({ ...form, ilce: e.target.value })} className="h-8 text-xs" /></div>
                 </div>
                 <div className="space-y-1">
                   <Label className="text-[11px] font-semibold">Fatura Açıklaması</Label>
-                  <Textarea value={form.aciklama} onChange={e => setForm({...form, aciklama: e.target.value})} className="resize-none h-12 text-xs" />
+                  <Textarea value={form.aciklama} onChange={e => setForm({ ...form, aciklama: e.target.value })} className="resize-none h-12 text-xs" />
                 </div>
 
                 {/* Kalem Listesi */}
@@ -3120,7 +3137,7 @@ export function KesilecekFaturalar() {
 
                 <div className="flex gap-2 pt-1">
                   <Button type="submit" className={cn("flex-1 h-9 gap-1.5 text-xs font-bold", editingInvoiceId ? "bg-emerald-600 hover:bg-emerald-700" : "bg-blue-600 hover:bg-blue-700")}>
-                    {editingInvoiceId ? <CheckCircle2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />} 
+                    {editingInvoiceId ? <CheckCircle2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                     {editingInvoiceId ? 'Değişiklikleri Kaydet' : 'Planla ve Ekle'}
                   </Button>
                   {editingInvoiceId && (
@@ -3147,8 +3164,8 @@ export function KesilecekFaturalar() {
                   onClick={() => setActiveTab('bekleyen')}
                   className={cn(
                     "text-xs font-bold py-1.5 px-3 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer",
-                    activeTab === 'bekleyen' 
-                      ? "bg-white text-slate-900 shadow-xs" 
+                    activeTab === 'bekleyen'
+                      ? "bg-white text-slate-900 shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   )}
                 >
@@ -3163,8 +3180,8 @@ export function KesilecekFaturalar() {
                   onClick={() => setActiveTab('kesilenler')}
                   className={cn(
                     "text-xs font-bold py-1.5 px-3 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer",
-                    activeTab === 'kesilenler' 
-                      ? "bg-white text-slate-900 shadow-xs" 
+                    activeTab === 'kesilenler'
+                      ? "bg-white text-slate-900 shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   )}
                 >
@@ -3269,11 +3286,11 @@ export function KesilecekFaturalar() {
                         <div className="text-[10px] text-slate-400">Resmi numaraları kontrol eder</div>
                       </div>
                     </DropdownMenuItem>
-                    <DropdownMenuItem 
+                    <DropdownMenuItem
                       onClick={() => {
                         setIsGibFetchModalOpen(true);
                         setGibInvoices([]);
-                      }} 
+                      }}
                       className="gap-2 text-xs cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 text-amber-600" />
@@ -3291,7 +3308,7 @@ export function KesilecekFaturalar() {
                 </DropdownMenu>
 
                 {!isFormOpen && (
-                  <Button 
+                  <Button
                     size="sm"
                     onClick={() => setIsFormOpen(true)}
                     className="h-8 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1 shadow-xs"
@@ -3308,11 +3325,11 @@ export function KesilecekFaturalar() {
                 {/* Arama Kutusu */}
                 <div className="relative w-full sm:w-64">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
-                  <Input 
-                    placeholder="Müşteri, VKN veya Fatura No..." 
-                    className="pl-9 h-8 text-xs bg-white border-slate-200" 
-                    value={searchTerm} 
-                    onChange={e => setSearchTerm(e.target.value)} 
+                  <Input
+                    placeholder="Müşteri, VKN veya Fatura No..."
+                    className="pl-9 h-8 text-xs bg-white border-slate-200"
+                    value={searchTerm}
+                    onChange={e => setSearchTerm(e.target.value)}
                   />
                   {searchTerm && (
                     <button onClick={() => setSearchTerm('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
@@ -3486,15 +3503,15 @@ export function KesilecekFaturalar() {
                 <TableHeader>
                   <TableRow className="bg-slate-50/50 border-0 hover:bg-slate-50/50">
                     <TableHead className="w-10 text-center">
-                      <Checkbox 
+                      <Checkbox
                         checked={
                           activeTab === 'bekleyen'
                             ? (pendingInvoices.length > 0 && selectedInvoiceIdsForGib.length === pendingInvoices.length)
                             : (resolvedInvoices.length > 0 && selectedKesilenIds.length === resolvedInvoices.length)
-                        } 
+                        }
                         onCheckedChange={
                           activeTab === 'bekleyen' ? handleSelectAll : handleSelectAllKesilen
-                        } 
+                        }
                         title={activeTab === 'bekleyen' ? 'Tüm bekleyenleri seç' : 'Tüm kesilenleri seç'}
                       />
                     </TableHead>
@@ -3520,8 +3537,8 @@ export function KesilecekFaturalar() {
                     </TableRow>
                   ) : (
                     resolvedInvoices.map((f: any) => {
-                      const queueIndex = activeTab === 'bekleyen' 
-                        ? chronologicallySortedSelected.findIndex(item => item.id === f.id) 
+                      const queueIndex = activeTab === 'bekleyen'
+                        ? chronologicallySortedSelected.findIndex(item => item.id === f.id)
                         : -1;
                       const lookupRes = activeTab === 'bekleyen' ? bulkLookupResults[f.id] : undefined;
                       const isVknError = lookupRes?.status === 'error';
@@ -3529,248 +3546,248 @@ export function KesilecekFaturalar() {
                       const isVknSearching = lookupRes?.status === 'loading';
 
                       return (
-                      <TableRow key={f.id} className={cn("group border-0 border-b last:border-0 transition-colors", isVknError ? "bg-red-50/80 hover:bg-red-100/70" : "hover:bg-blue-50/30")}>
-                        <TableCell className="text-center">
-                          <Checkbox 
-                            checked={
-                              activeTab === 'bekleyen' 
-                                ? selectedInvoiceIdsForGib.includes(f.id) 
-                                : selectedKesilenIds.includes(f.id)
-                            } 
-                            onCheckedChange={(c: boolean) => 
-                              activeTab === 'bekleyen' 
-                                ? handleSelectOne(c, f.id) 
-                                : handleSelectOneKesilen(c, f.id)
-                            } 
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-slate-900 leading-tight">{f.ad} {f.soyad}</span>
-                              {activeTab === 'bekleyen' && queueIndex !== -1 && (
-                                <span 
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200"
-                                  title={`Kronolojik gönderim sırasında ${queueIndex + 1}. sırada gönderilecek`}
-                                >
-                                  #{queueIndex + 1}. Sıra
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                              <span
-                                className={cn(
-                                  "text-[11px] font-mono",
-                                  isVknError
-                                    ? "bg-red-100 text-red-700 border border-red-300 font-bold px-1.5 py-0.5 rounded"
-                                    : isVknSuccess
-                                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold px-1.5 py-0.5 rounded"
-                                      : "text-slate-500 font-medium"
+                        <TableRow key={f.id} className={cn("group border-0 border-b last:border-0 transition-colors", isVknError ? "bg-red-50/80 hover:bg-red-100/70" : "hover:bg-blue-50/30")}>
+                          <TableCell className="text-center">
+                            <Checkbox
+                              checked={
+                                activeTab === 'bekleyen'
+                                  ? selectedInvoiceIdsForGib.includes(f.id)
+                                  : selectedKesilenIds.includes(f.id)
+                              }
+                              onCheckedChange={(c: boolean) =>
+                                activeTab === 'bekleyen'
+                                  ? handleSelectOne(c, f.id)
+                                  : handleSelectOneKesilen(c, f.id)
+                              }
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-col">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-900 leading-tight">{f.ad} {f.soyad}</span>
+                                {activeTab === 'bekleyen' && queueIndex !== -1 && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200"
+                                    title={`Kronolojik gönderim sırasında ${queueIndex + 1}. sırada gönderilecek`}
+                                  >
+                                    #{queueIndex + 1}. Sıra
+                                  </span>
                                 )}
-                              >
-                                {f.vknTckn || 'VKN/TCKN Yok'}
-                              </span>
-                              {isVknSearching && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
-                                  <Loader2 className="w-2.5 h-2.5 animate-spin" /> Sorgulanıyor
-                                </span>
-                              )}
-                              {isVknSuccess && (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
-                                  <CheckCircle2 className="w-3 h-3" /> Doğrulandı
-                                </span>
-                              )}
-                              {isVknError && (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-red-700">
-                                  <AlertCircle className="w-3 h-3" /> {lookupRes?.message || 'Hatalı VKN'}
-                                </span>
-                              )}
-                            </div>
-                            {f.faturaTarihi && (
-                              <div className="flex items-center gap-1 mt-0.5">
-                                <span className="text-[11px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 w-fit flex items-center gap-1">
-                                  <Calendar className="w-3 h-3 text-blue-500" />
-                                  {f.faturaTarihi}
-                                </span>
                               </div>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            {f.kalemler && f.kalemler.length > 0 ? (
-                              f.kalemler.slice(0, 2).map((k: any) => (
-                                <span key={k.id} className="text-[11px] text-slate-600">
-                                  {k.miktar}x {k.ad}
+                              <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                <span
+                                  className={cn(
+                                    "text-[11px] font-mono",
+                                    isVknError
+                                      ? "bg-red-100 text-red-700 border border-red-300 font-bold px-1.5 py-0.5 rounded"
+                                      : isVknSuccess
+                                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold px-1.5 py-0.5 rounded"
+                                        : "text-slate-500 font-medium"
+                                  )}
+                                >
+                                  {f.vknTckn || 'VKN/TCKN Yok'}
                                 </span>
-                              ))
-                            ) : (
-                              <span className="text-[11px] text-slate-400 italic">{f.aciklama || 'Açıklama yok'}</span>
-                            )}
-                            {f.kalemler && f.kalemler.length > 2 && (
-                              <span className="text-[10px] text-blue-500">+{f.kalemler.length - 2} kalem daha</span>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          {f.faturaNo ? (
-                            <div className="flex flex-col gap-0.5">
-                              <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded w-fit shadow-xs">
-                                {f.faturaNo}
-                              </span>
-                              {f.gibUuid && (
-                                <span className="text-[9px] font-mono text-slate-400 truncate max-w-[110px]" title={`GİB ETTN: ${f.gibUuid}`}>
-                                  {f.gibUuid.slice(0, 8)}...
-                                </span>
+                                {isVknSearching && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin" /> Sorgulanıyor
+                                  </span>
+                                )}
+                                {isVknSuccess && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
+                                    <CheckCircle2 className="w-3 h-3" /> Doğrulandı
+                                  </span>
+                                )}
+                                {isVknError && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-red-700">
+                                    <AlertCircle className="w-3 h-3" /> {lookupRes?.message || 'Hatalı VKN'}
+                                  </span>
+                                )}
+                              </div>
+                              {f.faturaTarihi && (
+                                <div className="flex items-center gap-1 mt-0.5">
+                                  <span className="text-[11px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 w-fit flex items-center gap-1">
+                                    <Calendar className="w-3 h-3 text-blue-500" />
+                                    {f.faturaTarihi}
+                                  </span>
+                                </div>
                               )}
                             </div>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 italic">No Yok</span>
-                          )}
-                        </TableCell>
-                        {(() => {
-                          const rowTutar = Number(f.tutar) || 0;
-                          const fallbackRate = (Number(f.kdvOrani) || 20) / 100;
-                          const rowMatrah = (f.matrah !== undefined && f.matrah !== null && Number(f.matrah) > 0)
-                            ? Number(f.matrah)
-                            : (f.kalemler && f.kalemler.length > 0)
-                              ? +f.kalemler.reduce((sum: number, k: any) => {
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-col gap-0.5">
+                              {f.kalemler && f.kalemler.length > 0 ? (
+                                f.kalemler.slice(0, 2).map((k: any) => (
+                                  <span key={k.id} className="text-[11px] text-slate-600">
+                                    {k.miktar}x {k.ad}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[11px] text-slate-400 italic">{f.aciklama || 'Açıklama yok'}</span>
+                              )}
+                              {f.kalemler && f.kalemler.length > 2 && (
+                                <span className="text-[10px] text-blue-500">+{f.kalemler.length - 2} kalem daha</span>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            {f.faturaNo ? (
+                              <div className="flex flex-col gap-0.5">
+                                <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded w-fit shadow-xs">
+                                  {f.faturaNo}
+                                </span>
+                                {f.gibUuid && (
+                                  <span className="text-[9px] font-mono text-slate-400 truncate max-w-[110px]" title={`GİB ETTN: ${f.gibUuid}`}>
+                                    {f.gibUuid.slice(0, 8)}...
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 italic">No Yok</span>
+                            )}
+                          </TableCell>
+                          {(() => {
+                            const rowTutar = Number(f.tutar) || 0;
+                            const fallbackRate = (Number(f.kdvOrani) || 20) / 100;
+                            const rowMatrah = (f.matrah !== undefined && f.matrah !== null && Number(f.matrah) > 0)
+                              ? Number(f.matrah)
+                              : (f.kalemler && f.kalemler.length > 0)
+                                ? +f.kalemler.reduce((sum: number, k: any) => {
                                   const gross = Number(k.miktar || 1) * Number(k.birimFiyat || 0);
                                   const r = Number(k.kdvOrani ?? (Number(f.kdvOrani) || 20)) / 100;
                                   return sum + (f.kdvDahil ? gross / (1 + r) : gross);
                                 }, 0).toFixed(2)
-                              : (rowTutar > 0 ? +(rowTutar / (1 + fallbackRate)).toFixed(2) : 0);
-                          const rowKdv = (f.kdvTutari !== undefined && f.kdvTutari !== null && Number(f.kdvTutari) > 0)
-                            ? Number(f.kdvTutari)
-                            : (rowTutar > 0 ? Math.max(0, +(rowTutar - rowMatrah).toFixed(2)) : 0);
+                                : (rowTutar > 0 ? +(rowTutar / (1 + fallbackRate)).toFixed(2) : 0);
+                            const rowKdv = (f.kdvTutari !== undefined && f.kdvTutari !== null && Number(f.kdvTutari) > 0)
+                              ? Number(f.kdvTutari)
+                              : (rowTutar > 0 ? Math.max(0, +(rowTutar - rowMatrah).toFixed(2)) : 0);
 
-                          return (
-                            <>
-                              <TableCell className="text-right">
-                                <span className="font-mono text-xs font-medium text-slate-600">{formatCurrency(rowMatrah)}</span>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <span className="font-mono text-xs font-medium text-blue-600">{formatCurrency(rowKdv)}</span>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <span className="font-mono text-xs font-bold text-slate-900">{formatCurrency(rowTutar)}</span>
-                              </TableCell>
-                            </>
-                          );
-                        })()}
-                        <TableCell className="text-center">
-                          <div className="flex justify-center">
-                            {f.durum === 'bekliyor' ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200">
-                                <AlertCircle className="w-3 h-3" /> BEKLİYOR
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md border border-emerald-200">
-                                <CheckCircle2 className="w-3 h-3" /> KESİLDİ
-                              </span>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1 md:opacity-0 group-hover:opacity-100 transition-opacity">
-                            {f.durum === 'bekliyor' ? (
-                              <div className="flex gap-1.5 items-center">
-                                <Button
-                                  variant="outline" size="icon" onClick={() => loadInvoiceForEdit(f)}
-                                  className="h-7 w-7 text-slate-400 hover:text-blue-600 border-slate-200" title="Düzenle"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
-                                </Button>
-                                <Button
-                                  variant="outline" size="sm" onClick={() => openGibModal(f)}
-                                  className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-600 hover:text-white hover:border-amber-600 gap-1"
-                                >
-                                  <ShieldCheck className="w-3 h-3" /> GİB'E GÖNDER
-                                </Button>
-                                <Button
-                                  variant="outline" size="sm" onClick={() => convertToRealInvoice(f)}
-                                  className="h-7 text-[10px] font-bold bg-white border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white hover:border-blue-600"
-                                >
-                                  FATURA KES
-                                </Button>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                                <Button
-                                  variant="outline" size="icon" onClick={() => loadInvoiceForEdit(f)}
-                                  className="h-7 w-7 text-slate-400 hover:text-blue-600 border-slate-200" title="Düzenle"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
-                                </Button>
-                                <Button
-                                  variant="outline" 
-                                  size="sm" 
-                                  onClick={() => {
-                                    if (confirm(`"${f.ad} ${f.soyad || ''}" faturasını tekrar Bekleyen Faturalar listesine geri almak istiyor musunuz?`)) {
-                                      revertToPending([f.id]);
+                            return (
+                              <>
+                                <TableCell className="text-right">
+                                  <span className="font-mono text-xs font-medium text-slate-600">{formatCurrency(rowMatrah)}</span>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <span className="font-mono text-xs font-medium text-blue-600">{formatCurrency(rowKdv)}</span>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <span className="font-mono text-xs font-bold text-slate-900">{formatCurrency(rowTutar)}</span>
+                                </TableCell>
+                              </>
+                            );
+                          })()}
+                          <TableCell className="text-center">
+                            <div className="flex justify-center">
+                              {f.durum === 'bekliyor' ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200">
+                                  <AlertCircle className="w-3 h-3" /> BEKLİYOR
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md border border-emerald-200">
+                                  <CheckCircle2 className="w-3 h-3" /> KESİLDİ
+                                </span>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-1 md:opacity-0 group-hover:opacity-100 transition-opacity">
+                              {f.durum === 'bekliyor' ? (
+                                <div className="flex gap-1.5 items-center">
+                                  <Button
+                                    variant="outline" size="icon" onClick={() => loadInvoiceForEdit(f)}
+                                    className="h-7 w-7 text-slate-400 hover:text-blue-600 border-slate-200" title="Düzenle"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="outline" size="sm" onClick={() => openGibModal(f)}
+                                    className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-600 hover:text-white hover:border-amber-600 gap-1"
+                                  >
+                                    <ShieldCheck className="w-3 h-3" /> GİB'E GÖNDER
+                                  </Button>
+                                  <Button
+                                    variant="outline" size="sm" onClick={() => convertToRealInvoice(f)}
+                                    className="h-7 text-[10px] font-bold bg-white border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white hover:border-blue-600"
+                                  >
+                                    FATURA KES
+                                  </Button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                  <Button
+                                    variant="outline" size="icon" onClick={() => loadInvoiceForEdit(f)}
+                                    className="h-7 w-7 text-slate-400 hover:text-blue-600 border-slate-200" title="Düzenle"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      if (confirm(`"${f.ad} ${f.soyad || ''}" faturasını tekrar Bekleyen Faturalar listesine geri almak istiyor musunuz?`)) {
+                                        revertToPending([f.id]);
+                                      }
+                                    }}
+                                    className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-600 hover:text-white hover:border-amber-600 gap-1"
+                                    title="Bu faturayı tekrar Bekleyen Faturalar listesine taşır"
+                                  >
+                                    <Undo2 className="w-3 h-3" /> BEKLEYENLERE AL
+                                  </Button>
+                                  {f.faturaNo ? (
+                                    <span className="text-[10px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
+                                      {f.faturaNo}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                      Taslak / No Yok
+                                    </span>
+                                  )}
+                                  {f.gibUuid && (
+                                    <Button
+                                      variant="outline" size="sm" onClick={() => handleDownloadGibPdf(f)}
+                                      className="h-7 text-[10px] font-bold bg-white border-red-200 text-red-700 hover:bg-red-600 hover:text-white hover:border-red-600 gap-1"
+                                    >
+                                      <FileText className="w-3.5 h-3.5 text-red-500" /> GİB PDF
+                                    </Button>
+                                  )}
+                                  {!f.isRealSalesInvoice && !satisFaturalari.some((sf: any) => sf.gibUuid === f.gibUuid || sf.faturaNo === f.faturaNo) && (
+                                    <Button
+                                      variant="outline" size="sm" onClick={() => transferToSales(f)}
+                                      className="h-7 text-[10px] font-bold bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white hover:border-blue-600"
+                                    >
+                                      SATIŞA AKTAR
+                                    </Button>
+                                  )}
+                                  {f.isRealSalesInvoice && f.pdfDosya && (
+                                    <Button
+                                      variant="outline" size="sm" onClick={() => downloadSatisPdf(f.id)}
+                                      className="h-7 text-[10px] font-bold bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-600 hover:text-white hover:border-slate-600 gap-1"
+                                    >
+                                      <Download className="w-3 h-3" /> PDF
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                              <Button
+                                variant="ghost" size="icon"
+                                onClick={() => {
+                                  if (f.isRealSalesInvoice) {
+                                    if (confirm('Bu onaylanmış satış faturasını sistemden silmek istediğinize emin misiniz?')) {
+                                      deleteSatisFatura(f.id);
                                     }
-                                  }}
-                                  className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-600 hover:text-white hover:border-amber-600 gap-1"
-                                  title="Bu faturayı tekrar Bekleyen Faturalar listesine taşır"
-                                >
-                                  <Undo2 className="w-3 h-3" /> BEKLEYENLERE AL
-                                </Button>
-                                {f.faturaNo ? (
-                                  <span className="text-[10px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
-                                    {f.faturaNo}
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                                    Taslak / No Yok
-                                  </span>
-                                )}
-                                {f.gibUuid && (
-                                  <Button
-                                    variant="outline" size="sm" onClick={() => handleDownloadGibPdf(f)}
-                                    className="h-7 text-[10px] font-bold bg-white border-red-200 text-red-700 hover:bg-red-600 hover:text-white hover:border-red-600 gap-1"
-                                  >
-                                    <FileText className="w-3.5 h-3.5 text-red-500" /> GİB PDF
-                                  </Button>
-                                )}
-                                {!f.isRealSalesInvoice && !satisFaturalari.some((sf: any) => sf.gibUuid === f.gibUuid || sf.faturaNo === f.faturaNo) && (
-                                  <Button
-                                    variant="outline" size="sm" onClick={() => transferToSales(f)}
-                                    className="h-7 text-[10px] font-bold bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white hover:border-blue-600"
-                                  >
-                                    SATIŞA AKTAR
-                                  </Button>
-                                )}
-                                {f.isRealSalesInvoice && f.pdfDosya && (
-                                  <Button
-                                    variant="outline" size="sm" onClick={() => downloadSatisPdf(f.id)}
-                                    className="h-7 text-[10px] font-bold bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-600 hover:text-white hover:border-slate-600 gap-1"
-                                  >
-                                    <Download className="w-3 h-3" /> PDF
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                            <Button
-                              variant="ghost" size="icon" 
-                              onClick={() => {
-                                if (f.isRealSalesInvoice) {
-                                  if (confirm('Bu onaylanmış satış faturasını sistemden silmek istediğinize emin misiniz?')) {
-                                    deleteSatisFatura(f.id);
+                                  } else {
+                                    deleteKesilecekFatura(f.id);
                                   }
-                                } else {
-                                  deleteKesilecekFatura(f.id);
-                                }
-                              }}
-                              className="w-8 h-8 text-slate-300 hover:text-red-500 hover:bg-red-50"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
-                )}
+                                }}
+                                className="w-8 h-8 text-slate-300 hover:text-red-500 hover:bg-red-50"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
                 </TableBody>
               </Table>
             </div>
@@ -3809,11 +3826,11 @@ export function KesilecekFaturalar() {
             <div className="grid gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="gib_user">Kullanıcı Kodu / VKN</Label>
-                <Input id="gib_user" value={gibCredentials.username} onChange={e => setGibCredentials({...gibCredentials, username: e.target.value})} placeholder="Kullanıcı Kodu" required />
+                <Input id="gib_user" value={gibCredentials.username} onChange={e => setGibCredentials({ ...gibCredentials, username: e.target.value })} placeholder="Kullanıcı Kodu" required />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="gib_pass">Şifre</Label>
-                <Input id="gib_pass" type="password" value={gibCredentials.password} onChange={e => setGibCredentials({...gibCredentials, password: e.target.value})} placeholder="********" required />
+                <Input id="gib_pass" type="password" value={gibCredentials.password} onChange={e => setGibCredentials({ ...gibCredentials, password: e.target.value })} placeholder="********" required />
               </div>
             </div>
 
@@ -3986,8 +4003,8 @@ export function KesilecekFaturalar() {
               </div>
               <span className={cn(
                 "text-[10px] font-bold px-2 py-0.5 rounded-full border",
-                smartAudit.isReady 
-                  ? "bg-emerald-100 text-emerald-800 border-emerald-300" 
+                smartAudit.isReady
+                  ? "bg-emerald-100 text-emerald-800 border-emerald-300"
                   : "bg-amber-100 text-amber-800 border-amber-300"
               )}>
                 {smartAudit.isReady ? '✅ Gönderime Hazır' : '⚠️ İnceleme Gerekli'}
@@ -4050,11 +4067,11 @@ export function KesilecekFaturalar() {
             <div className="grid gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="bulk_gib_user">Kullanıcı Kodu / VKN</Label>
-                <Input id="bulk_gib_user" value={gibCredentials.username} onChange={e => setGibCredentials({...gibCredentials, username: e.target.value})} placeholder="Kullanıcı Kodu" required />
+                <Input id="bulk_gib_user" value={gibCredentials.username} onChange={e => setGibCredentials({ ...gibCredentials, username: e.target.value })} placeholder="Kullanıcı Kodu" required />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="bulk_gib_pass">Şifre</Label>
-                <Input id="bulk_gib_pass" type="password" value={gibCredentials.password} onChange={e => setGibCredentials({...gibCredentials, password: e.target.value})} placeholder="********" required />
+                <Input id="bulk_gib_pass" type="password" value={gibCredentials.password} onChange={e => setGibCredentials({ ...gibCredentials, password: e.target.value })} placeholder="********" required />
               </div>
             </div>
 
@@ -4183,8 +4200,8 @@ export function KesilecekFaturalar() {
                   <span className="shrink-0 font-mono">{bulkGibProgress.current} / {bulkGibProgress.total}</span>
                 </div>
                 <div className="w-full bg-blue-200/60 h-2 rounded-full overflow-hidden">
-                  <div 
-                    className="bg-blue-600 h-full transition-all duration-300" 
+                  <div
+                    className="bg-blue-600 h-full transition-all duration-300"
                     style={{ width: `${(bulkGibProgress.current / (bulkGibProgress.total || 1)) * 100}%` }}
                   />
                 </div>
@@ -4222,11 +4239,11 @@ export function KesilecekFaturalar() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
               <div className="grid gap-1.5">
                 <Label htmlFor="gib_fetch_user">Kullanıcı Kodu / VKN</Label>
-                <Input id="gib_fetch_user" value={gibFetchCredentials.username} onChange={e => setGibFetchCredentials({...gibFetchCredentials, username: e.target.value})} placeholder="Kullanıcı Kodu" required className="h-9" />
+                <Input id="gib_fetch_user" value={gibFetchCredentials.username} onChange={e => setGibFetchCredentials({ ...gibFetchCredentials, username: e.target.value })} placeholder="Kullanıcı Kodu" required className="h-9" />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="gib_fetch_pass">Şifre</Label>
-                <Input id="gib_fetch_pass" type="password" value={gibFetchCredentials.password} onChange={e => setGibFetchCredentials({...gibFetchCredentials, password: e.target.value})} placeholder="********" required className="h-9" />
+                <Input id="gib_fetch_pass" type="password" value={gibFetchCredentials.password} onChange={e => setGibFetchCredentials({ ...gibFetchCredentials, password: e.target.value })} placeholder="********" required className="h-9" />
               </div>
               <Button type="submit" disabled={isGibFetching} className="bg-amber-600 hover:bg-amber-700 h-9 gap-1 text-xs font-bold text-white">
                 {isGibFetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
@@ -4237,11 +4254,11 @@ export function KesilecekFaturalar() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
                 <Label>Başlangıç Tarihi</Label>
-                <Input type="date" value={gibDateRange.startDate} onChange={e => setGibDateRange({...gibDateRange, startDate: e.target.value})} className="h-9" />
+                <Input type="date" value={gibDateRange.startDate} onChange={e => setGibDateRange({ ...gibDateRange, startDate: e.target.value })} className="h-9" />
               </div>
               <div className="grid gap-1.5">
                 <Label>Bitiş Tarihi</Label>
-                <Input type="date" value={gibDateRange.endDate} onChange={e => setGibDateRange({...gibDateRange, endDate: e.target.value})} className="h-9" />
+                <Input type="date" value={gibDateRange.endDate} onChange={e => setGibDateRange({ ...gibDateRange, endDate: e.target.value })} className="h-9" />
               </div>
             </div>
 
@@ -4251,10 +4268,10 @@ export function KesilecekFaturalar() {
                 <div className="flex items-center justify-between border-b pb-2 flex-wrap gap-2">
                   <span className="text-xs font-bold text-slate-700">{gibInvoices.length} fatura bulundu</span>
                   <div className="flex items-center gap-1.5">
-                    <Button 
-                      type="button" 
-                      size="sm" 
-                      onClick={() => matchAndApplyGibInvoices(gibInvoices)} 
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => matchAndApplyGibInvoices(gibInvoices)}
                       className="h-7 text-[10px] font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1 shadow-xs"
                       title="Listelenen bu faturaları sistemdeki kesilen faturalarla eşleştirip Fatura No ve GİB UUID'lerini kaydeder"
                     >
@@ -4263,23 +4280,23 @@ export function KesilecekFaturalar() {
                     <Button type="button" size="sm" variant="outline" onClick={importAllGibInvoices} className="h-7 text-[10px] font-bold bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-600 hover:text-white">
                       Tümünü Sisteme Aktar
                     </Button>
-                    <Button 
-                      type="button" 
-                      size="sm" 
-                      variant="outline" 
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
                       onClick={() => {
                         if (confirm('GİB listesindeki tüm faturaları temizlemek istiyor musunuz?')) {
                           setGibInvoices([]);
                           toast.info('GİB listesi temizlendi.');
                         }
-                      }} 
+                      }}
                       className="h-7 text-[10px] font-bold bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-600 hover:text-white"
                     >
                       <Trash2 className="w-3 h-3" /> Listeyi Temizle
                     </Button>
                   </div>
                 </div>
-                
+
                 <div className="max-h-[340px] overflow-y-auto border rounded-md">
                   <Table>
                     <TableHeader className="bg-slate-50 sticky top-0 z-10">
@@ -4301,7 +4318,7 @@ export function KesilecekFaturalar() {
                         const invKdv = Number(inv.kdvTutari) || +(invTutar - invMatrah).toFixed(2);
                         const aliciUnvan = getAliciUnvan(inv);
                         const aliciVkn = inv.aliciVknTckn || inv.vknTckn || '';
-                        
+
                         return (
                           <TableRow key={inv.ettn} className="hover:bg-slate-50 transition-colors">
                             <TableCell className="text-xs py-2 whitespace-nowrap font-mono">{inv.belgeTarihi}</TableCell>
@@ -4377,10 +4394,10 @@ export function KesilecekFaturalar() {
           </DialogHeader>
           <div className="flex-1 w-full bg-white relative">
             {gibViewerHtml ? (
-              <iframe 
-                srcDoc={gibViewerHtml} 
-                className="w-full h-full absolute inset-0 border-0" 
-                title="GİB Fatura" 
+              <iframe
+                srcDoc={gibViewerHtml}
+                className="w-full h-full absolute inset-0 border-0"
+                title="GİB Fatura"
               />
             ) : (
               <div className="flex items-center justify-center w-full h-full text-slate-500">
@@ -4601,8 +4618,8 @@ export function KesilecekFaturalar() {
                 onClick={() => setResultActiveTab('matched')}
                 className={cn(
                   "p-3 border rounded-lg text-left transition-all cursor-pointer",
-                  resultActiveTab === 'matched' 
-                    ? "bg-emerald-50 border-emerald-400 ring-2 ring-emerald-300" 
+                  resultActiveTab === 'matched'
+                    ? "bg-emerald-50 border-emerald-400 ring-2 ring-emerald-300"
                     : "bg-emerald-50/50 border-emerald-200 hover:bg-emerald-50"
                 )}
               >
@@ -4621,8 +4638,8 @@ export function KesilecekFaturalar() {
                 onClick={() => setResultActiveTab('unmatched')}
                 className={cn(
                   "p-3 border rounded-lg text-left transition-all cursor-pointer",
-                  resultActiveTab === 'unmatched' 
-                    ? "bg-amber-50 border-amber-400 ring-2 ring-amber-300" 
+                  resultActiveTab === 'unmatched'
+                    ? "bg-amber-50 border-amber-400 ring-2 ring-amber-300"
                     : "bg-amber-50/50 border-amber-200 hover:bg-amber-50"
                 )}
               >
@@ -4641,8 +4658,8 @@ export function KesilecekFaturalar() {
                 onClick={() => setResultActiveTab('all')}
                 className={cn(
                   "p-3 border rounded-lg text-left transition-all cursor-pointer",
-                  resultActiveTab === 'all' 
-                    ? "bg-blue-50 border-blue-400 ring-2 ring-blue-300" 
+                  resultActiveTab === 'all'
+                    ? "bg-blue-50 border-blue-400 ring-2 ring-blue-300"
                     : "bg-blue-50/50 border-blue-200 hover:bg-blue-50"
                 )}
               >
@@ -5149,7 +5166,7 @@ export function KesilecekFaturalar() {
 
           <DialogFooter className="pt-2 border-t flex justify-between items-center">
             <span className="text-xs text-slate-500">
-              {crossCheckResult.isCalculated 
+              {crossCheckResult.isCalculated
                 ? `Toplam ${crossCheckResult.totalUploaded} fatura denetlendi: ${crossCheckResult.matchedList.length} kesilmiş, ${crossCheckResult.unmatchedList.length} kesilmeyi bekliyor.`
                 : 'Lütfen karşılaştırmak istediğiniz Excel veya CSV dosyasını seçin.'}
             </span>
@@ -5158,8 +5175,8 @@ export function KesilecekFaturalar() {
                 Kapat
               </Button>
               {crossCheckResult.isCalculated && crossCheckResult.unmatchedList.length > 0 && (
-                <Button 
-                  type="button" 
+                <Button
+                  type="button"
                   onClick={handleImportUnmatchedToKesilecek}
                   disabled={isImportingUnmatched}
                   className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold"

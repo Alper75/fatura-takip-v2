@@ -487,25 +487,30 @@ export async function getElogoGidenFaturalar(req, res) {
       beginDate = beginDateObj.toISOString();
     }
 
-    // opType = 1 for OUTBOX
-    const response = await elogo.getDocumentList('EINVOICE', beginDate, endDate, 1);
-    console.log('eLogo Giden GetDocumentList response:', JSON.stringify(response, null, 2));
-
-    if (!response.success) {
-      return res.status(500).json({ success: false, message: response.message });
+    // opType = 1 for OUTBOX (e-Fatura + e-Arşiv giden satış faturalarının tamamını çek)
+    const documents = [];
+    const seenOutUuids = new Set();
+    let lastRawResponse = null;
+    for (const dType of ['EINVOICE', 'EARCHIVE']) {
+      const response = await elogo.getDocumentList(dType, beginDate, endDate, 1, 1);
+      if (!lastRawResponse) lastRawResponse = response.data;
+      if (!response.success) continue;
+      const docListRaw = response.data?.docList?.Document || response.data?.docList?.document || response.data?.GetDocumentListResult?.document || [];
+      const arr = Array.isArray(docListRaw) ? docListRaw : (docListRaw ? [docListRaw] : []);
+      for (const d of arr) {
+        const u = String(d.documentUuid || d.uuid || '').trim();
+        if (u && seenOutUuids.has(u.toLowerCase())) continue;
+        if (u) seenOutUuids.add(u.toLowerCase());
+        documents.push({ ...d, _docType: dType });
+      }
     }
-
-    const docListRaw = response.data?.docList?.Document || response.data?.docList?.document || response.data?.GetDocumentListResult?.document || [];
-    const documents = Array.isArray(docListRaw) ? docListRaw : (docListRaw ? [docListRaw] : []);
-
-    const ublParser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', removeNSPrefix: true, parseTagValue: false });
 
     const fetchInvoiceDetails = async (doc) => {
       try {
         const uuid = doc.documentUuid || doc.uuid;
         if (!uuid) return { ...doc, senderName: 'Geçersiz UUID', faturaNo: doc.documentId || '-' };
 
-        const docDataRes = await elogo.getDocumentData(uuid);
+        const docDataRes = await elogo.getDocumentData(uuid, doc._docType || null);
         if (!docDataRes.success || !docDataRes.data?.document?.binaryData?.Value) {
           console.log(`GetDocumentData failed for UUID ${uuid}. Response:`, JSON.stringify(docDataRes));
           const errMsg = docDataRes.data?.GetDocumentDataResult?.resultMsg || docDataRes.message || 'Hata';
@@ -533,7 +538,7 @@ export async function getElogoGidenFaturalar(req, res) {
     const formattedDocs = await runWithConcurrency(documents, 10, fetchInvoiceDetails);
     await elogo.logout().catch(() => { });
 
-    res.json({ success: true, veriler: formattedDocs, rawLogoResponse: response.data });
+    res.json({ success: true, veriler: formattedDocs, rawLogoResponse: lastRawResponse });
   } catch (error) {
     console.error('eLogo giden faturalar hatası:', error);
     res.status(500).json({ success: false, message: 'Giden faturalar alınamadı: ' + error.message });

@@ -122,19 +122,39 @@ export function SatisFaturaDrawer() {
     kalem: StokKalemi;
   } | null>(null);
 
+  const normalizeIsoDate = (raw?: string | null): string => {
+    const s = String(raw || '').trim();
+    if (!s) return new Date().toISOString().split('T')[0];
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const trMatch = s.match(/^(\d{2})[./-](\d{2})[./-](\d{4})/);
+    if (trMatch) return `${trMatch[3]}-${trMatch[2]}-${trMatch[1]}`;
+    const parsed = new Date(s);
+    if (!isNaN(parsed.getTime())) return parsed.toISOString().split('T')[0];
+    return new Date().toISOString().split('T')[0];
+  };
+
   const ensureLotsLoaded = useCallback(async (uId: string) => {
     if (!uId || uId === 'yok') return;
     try {
       const res = await apiFetch(`/api/stok/partiler/${uId}`);
       if (res?.success && Array.isArray(res.data)) {
         setLotsCache((prev) => ({ ...prev, [uId]: res.data }));
+      } else {
+        setLotsCache((prev) => (prev[uId] ? prev : { ...prev, [uId]: [] }));
       }
-    } catch {}
+    } catch {
+      setLotsCache((prev) => (prev[uId] ? prev : { ...prev, [uId]: [] }));
+    }
   }, [apiFetch]);
 
   useEffect(() => {
     if (isSatisDrawerOpen && satisInitialData) {
-      let mergedData = { ...INITIAL_FORM, ...satisInitialData };
+      let mergedData = {
+        ...INITIAL_FORM,
+        ...satisInitialData,
+        faturaTarihi: normalizeIsoDate((satisInitialData as any).faturaTarihi),
+        adres: (satisInitialData as any).adres || '',
+      };
       
       // cariId varsa ama VKN/Ad eksikse, cariler listesinden çek
       if (mergedData.cariId && cariler) {
@@ -300,19 +320,35 @@ export function SatisFaturaDrawer() {
 
   const validateAll = (): boolean => {
     let isValid = true;
-    setForms(prev => prev.map(f => {
+    const missingLabels: string[] = [];
+    const nextForms = forms.map(f => {
       const e: Partial<Record<keyof SatisFaturaFormData, string>> = {};
       const d = f.data;
-      if (!String(d.tcVkn || '').trim()) e.tcVkn = 'Zorunlu';
-      if (!d.faturaTarihi) e.faturaTarihi = 'Zorunlu';
-      if (!String(d.ad || '').trim()) e.ad = 'Zorunlu';
-      if (!String(d.adres || '').trim()) e.adres = 'Zorunlu';
+      if (!String(d.ad || '').trim()) {
+        e.ad = 'Zorunlu';
+        if (!missingLabels.includes('Müşteri Ünvanı/Adı')) missingLabels.push('Müşteri Ünvanı/Adı');
+      }
+      if (!String(d.tcVkn || '').trim() && !(d as any).id) {
+        e.tcVkn = 'Zorunlu';
+        if (!missingLabels.includes('T.C./VKN')) missingLabels.push('T.C./VKN');
+      }
+      if (!d.faturaTarihi) {
+        e.faturaTarihi = 'Zorunlu';
+        if (!missingLabels.includes('Fatura Tarihi')) missingLabels.push('Fatura Tarihi');
+      }
       const amountVal = parseFloat(d.alinanUcret);
-      if (!d.alinanUcret || isNaN(amountVal) || amountVal <= 0) e.alinanUcret = 'Geçersiz';
+      if (!d.alinanUcret || isNaN(amountVal) || amountVal <= 0) {
+        e.alinanUcret = 'Geçersiz';
+        if (!missingLabels.includes('Fatura Tutarı')) missingLabels.push('Fatura Tutarı');
+      }
 
       if (Object.keys(e).length > 0) isValid = false;
       return { ...f, errors: e };
-    }));
+    });
+    setForms(nextForms);
+    if (!isValid && missingLabels.length > 0) {
+      toast.error(`Eksik veya geçersiz alanlar: ${missingLabels.join(', ')}`);
+    }
     return isValid;
   };
 
@@ -756,7 +792,7 @@ Eğer hiçbir belge okunamıyorsa şunu döndür: {"hata": "Belge okunamadı"}`;
     }
 
     const effDepo = sk.depoId || defaultDepoId;
-    const dateKey = (faturaTarihi || '9999-12-31').slice(0, 10);
+    const dateKey = faturaTarihi ? normalizeIsoDate(faturaTarihi) : '9999-12-31';
 
     // Kayıtlı bir satırsa ve henüz değiştirilmediyse backend'in hesapladığı kesin FIFO değerini koru
     if (

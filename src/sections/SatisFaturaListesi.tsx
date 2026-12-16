@@ -54,10 +54,12 @@ import {
   Send,
   Layers,
   TrendingUp,
-  TrendingDown
+  TrendingDown,
+  RefreshCw
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
+import { apiFetch } from '@/lib/api';
 import { ODEME_DURUMU_LABELS, ODEME_DURUMU_COLORS } from '@/types';
 import { FilterBar } from '@/components/FilterBar';
 import type { FilterValues } from '@/components/FilterBar';
@@ -89,6 +91,53 @@ export function SatisFaturaListesi() {
   const { data: depolar = [] } = useDepolar();
   const [maliyetFilter, setMaliyetFilter] = useState<'ALL' | 'KARLI' | 'ZARARLI' | 'BELIRSIZ_EKSIK' | 'TAHMINI' | 'MANUEL'>('ALL');
   const [maliyetDetayHedef, setMaliyetDetayHedef] = useState<SatisMaliyetHedef | null>(null);
+  const [isSyncingAutoStock, setIsSyncingAutoStock] = useState(false);
+
+  const mapXmlItemsToStokKalemleri = (rawItems?: any[]) => {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+    const norm = (s?: string) => String(s || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+    const comp = (s?: string) => String(s || '').toLocaleLowerCase('tr-TR').replace(/[\s\-_./]+/g, '').trim();
+
+    return rawItems.map((it, idx) => {
+      const code = String(it.barcode || it.stokKodu || '').trim();
+      const name = String(it.name || it.urunAdi || '').trim();
+      const matched = (urunler || []).find((u) => {
+        if (code && ((u.barkod && norm(u.barkod) === norm(code)) || norm(u.stokKodu) === norm(code))) return true;
+        if (code && comp(code).length >= 2 && ((u.barkod && comp(u.barkod) === comp(code)) || comp(u.stokKodu) === comp(code))) return true;
+        if (name && (norm(u.urunAdi) === norm(name) || (u.barkod && norm(u.barkod) === norm(name)))) return true;
+        if (name && comp(name).length >= 3 && comp(u.urunAdi) === comp(name)) return true;
+        return false;
+      });
+      return {
+        kalemRef: `XML_L${idx + 1}`,
+        urunId: matched?.id || '',
+        urunTipi: matched?.urunTipi || 'STOK',
+        urunAdi: matched?.urunAdi || name,
+        name: matched?.urunAdi || name,
+        barcode: code || undefined,
+        stokKodu: it.stokKodu || undefined,
+        miktar: Number(it.qty ?? it.miktar ?? it.quantity) || 1,
+        birimFiyat: Number(it.price ?? it.birimFiyat) || 0,
+      };
+    });
+  };
+
+  const handleSyncMissingAutoStock = async () => {
+    setIsSyncingAutoStock(true);
+    try {
+      const res = await apiFetch('/api/stok/otomatik-satis-eslestir', { method: 'POST', body: JSON.stringify({}) });
+      if (res?.matchedCount > 0) {
+        toast.success(res.message || `${res.matchedCount} satış faturasının stokları eşleştirildi.`);
+        await fetchSatisFaturalari();
+      } else {
+        toast.warning(res?.message || 'Eşleştirilecek yeni XML kalemi bulunamadı.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Stok eşleştirme sırasında hata oluştu.');
+    } finally {
+      setIsSyncingAutoStock(false);
+    }
+  };
   
   const [faturaToDelete, setFaturaToDelete] = useState<string | null>(null);
   const [selectedPartialFatura, setSelectedPartialFatura] = useState<any>(null);
@@ -171,9 +220,10 @@ export function SatisFaturaListesi() {
           tevkifatKodu: data.tevkifatKodu || '',
           stopajOrani: data.stopajOrani || '0',
           stopajKodu: data.stopajKodu || '',
-          faturaNo: data.faturaNo
+          faturaNo: data.faturaNo,
+          stokKalemleri: mapXmlItemsToStokKalemleri(data.items),
         };
-        openSatisDrawer(initialData);
+        openSatisDrawer(initialData as any);
       } else {
         toast.error(result.message || 'XML okunamadı.', { id: 'xml-upload' });
       }
@@ -232,7 +282,8 @@ export function SatisFaturaListesi() {
           tevkifatKodu: item.tevkifatKodu || '',
           stopajOrani: item.stopajOrani || '0',
           stopajKodu: item.stopajKodu || '',
-          faturaNo: item.faturaNo // Important for batch
+          faturaNo: item.faturaNo, // Important for batch
+          stokKalemleri: mapXmlItemsToStokKalemleri(item.items),
         };
         
         await addSatisFatura(initialData as any);
@@ -430,6 +481,9 @@ export function SatisFaturaListesi() {
   };
 
   const pdfOlmayanSayisi = filteredFaturalar.filter(f => !f.pdfDosya).length;
+  const eksikOtomatikStokSayisi = satisFaturalari.filter(
+    (f) => f.gibUuid && (!f.stokKalemleri || f.stokKalemleri.length === 0)
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -446,7 +500,22 @@ export function SatisFaturaListesi() {
                 Toplam {satisFaturalari.length} satış faturası kayıtlı
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {eksikOtomatikStokSayisi > 0 && (
+                <Button
+                  variant="outline"
+                  onClick={handleSyncMissingAutoStock}
+                  disabled={isSyncingAutoStock}
+                  className="gap-1.5 text-amber-800 border-amber-300 bg-amber-50/70 hover:bg-amber-100"
+                  title="Entegratörden (eLogo/Uyumsoft) gelen satış faturalarının XML satırlarını çekip stokla eşleştir"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isSyncingAutoStock ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Otomatik Satış Stoklarını Eşleştir</span>
+                  <Badge variant="secondary" className="ml-0.5 bg-amber-200/80 text-amber-900">
+                    {eksikOtomatikStokSayisi}
+                  </Badge>
+                </Button>
+              )}
               <Button 
                 variant="outline" 
                 onClick={downloadExcel} 

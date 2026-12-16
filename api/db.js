@@ -10,7 +10,7 @@ export const client = url ? createClient({
   authToken: authToken,
 }) : null;
 
-export const SCHEMA_VERSION = '2026_12_15_v1';
+export const SCHEMA_VERSION = '2026_12_16_v1';
 
 export async function initDb(options = { force: false }) {
   if (!client) {
@@ -642,7 +642,12 @@ export async function initDb(options = { force: false }) {
             await client.execute(`ALTER TABLE masraf_kurallari ADD COLUMN muhasebe_kodu TEXT`);
           }
         }
-        // Stok Hareketleri Ek Sütunlar
+        // Stok Hareketleri / Ürünler / Depolar Ek Sütunlar
+        if (table === 'stok_hareketler' || table === 'stok_urunler' || table === 'stok_depolar') {
+          if (!info.rows.some(col => col.name === 'created_at')) {
+            await client.execute(`ALTER TABLE ${table} ADD COLUMN created_at TEXT`);
+          }
+        }
         if (table === 'stok_hareketler') {
           if (!info.rows.some(col => col.name === 'lot_no')) {
             await client.execute(`ALTER TABLE stok_hareketler ADD COLUMN lot_no TEXT`);

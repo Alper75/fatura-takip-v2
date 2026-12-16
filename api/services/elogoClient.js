@@ -152,25 +152,43 @@ export class ElogoClient {
     }
   }
 
-  async getDocumentData(uuid) {
+  async getDocumentData(uuid, preferredDocType = null) {
     await this.init();
     if (!this.sessionId) await this.login();
 
-    const args = {
-      sessionID: this.sessionId,
-      uuid: uuid,
-      paramList: {
-        'string': [ 'DOCUMENTTYPE=EINVOICE', 'DATAFORMAT=UBL' ]
-      }
-    };
+    const docTypes = preferredDocType
+      ? Array.from(new Set([preferredDocType, 'EINVOICE', 'EARCHIVE']))
+      : ['EINVOICE', 'EARCHIVE'];
 
-    try {
-      const [result] = await this.client.GetDocumentDataAsync(args);
-      return { success: true, data: result };
-    } catch (error) {
-      console.error('eLogo GetDocumentData Error:', error);
-      return { success: false, message: error.message };
+    let lastResult = null;
+    let lastError = null;
+
+    for (const docType of docTypes) {
+      const args = {
+        sessionID: this.sessionId,
+        uuid: uuid,
+        paramList: {
+          'string': [`DOCUMENTTYPE=${docType}`, 'DATAFORMAT=UBL']
+        }
+      };
+
+      try {
+        const [result] = await this.client.GetDocumentDataAsync(args);
+        lastResult = result;
+        if (result?.document?.binaryData?.Value) {
+          return { success: true, data: result };
+        }
+      } catch (error) {
+        lastError = error;
+      }
     }
+
+    if (lastResult) {
+      const errMsg = lastResult?.GetDocumentDataResult?.resultMsg;
+      return { success: false, data: lastResult, message: errMsg || 'UBL XML verisi alınamadı' };
+    }
+    console.error('eLogo GetDocumentData Error:', lastError);
+    return { success: false, message: lastError ? lastError.message : 'UBL XML verisi alınamadı' };
   }
 
   async getDocumentPdf(uuid) {

@@ -52,7 +52,7 @@ async function getGibInvoiceDetails(client, token, uuid, signed) {
   let parsedData = { success: true, tutar: 0, matrah: 0, kdvTutari: 0, tevkifatTutari: 0, stopajTutari: 0, aliciVknTckn: '', aliciUnvan: '' };
   
   if (xmlContent) {
-    const ublDoc = await parseUblArchiveOrXmlAsync(xmlContent, { direction: 'outgoing', uuid: ettn });
+    const ublDoc = await parseUblArchiveOrXmlAsync(xmlContent, { direction: 'outgoing', uuid });
     if (ublDoc) {
       parsedData = {
         success: true,
@@ -68,6 +68,8 @@ async function getGibInvoiceDetails(client, token, uuid, signed) {
         dovizTutari: ublDoc.dovizTutari,
         aliciVknTckn: ublDoc.aliciVkn === '-' ? '' : ublDoc.aliciVkn,
         aliciUnvan: ublDoc.aliciAdi === 'Bilinmiyor' ? '' : ublDoc.aliciAdi,
+        faturaAciklama: ublDoc.faturaAciklama,
+        items: ublDoc.items || [],
         rawXml: xmlContent
       };
     } else {

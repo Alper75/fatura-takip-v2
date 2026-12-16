@@ -39,86 +39,102 @@ class StockSyncService {
   }
 
   /**
-   * Ürünü barkod, stok kodu veya ada göre eşle, yoksa otomatik oluştur.
+   * Ürünü barkod, stok kodu veya Türkçe büyük/küçük harf duyarlı ada göre eşle, yoksa otomatik oluştur.
    * Ürün kartı bilgisini ({ id, urunTipi, birimCarpani }) birlikte döndürür.
    */
   async matchOrCreateProductInfo(companyId, item) {
-    const fetchInfo = async (id) => {
-      const rs = await client.execute({
-        sql: 'SELECT id, urun_tipi, birim_carpani FROM stok_urunler WHERE id = ? AND company_id = ? LIMIT 1',
-        args: [id, companyId]
-      });
-      if (rs.rows.length === 0) return null;
-      return {
-        id: rs.rows[0].id,
-        urunTipi: String(rs.rows[0].urun_tipi || 'STOK').toUpperCase(),
-        birimCarpani: Number(rs.rows[0].birim_carpani) > 0 ? Number(rs.rows[0].birim_carpani) : 1,
-      };
-    };
+    const normTr = (s) =>
+      String(s || '')
+        .toLocaleLowerCase('tr-TR')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const compactCode = (s) =>
+      String(s || '')
+        .toLocaleLowerCase('tr-TR')
+        .replace(/[\s\-_./]+/g, '')
+        .trim();
+
+    const toInfo = (row) => ({
+      id: row.id,
+      urunTipi: String(row.urun_tipi || 'STOK').toUpperCase(),
+      birimCarpani: Number(row.birim_carpani) > 0 ? Number(row.birim_carpani) : 1,
+    });
 
     if (item.urunId && item.urunId !== 'yok' && item.urunId !== '') {
-      const found = await fetchInfo(item.urunId);
-      if (found) return found;
+      const rs = await client.execute({
+        sql: 'SELECT id, urun_tipi, birim_carpani FROM stok_urunler WHERE id = ? AND company_id = ? LIMIT 1',
+        args: [item.urunId, companyId]
+      });
+      if (rs.rows.length > 0) return toInfo(rs.rows[0]);
     }
 
-    if (item.barcode) {
-      const bRs = await client.execute({
-        sql: 'SELECT id, urun_tipi, birim_carpani FROM stok_urunler WHERE company_id = ? AND barkod = ? ORDER BY aktif DESC LIMIT 1',
-        args: [companyId, String(item.barcode).trim()]
+    const rawBarcode = String(item.barcode || item.barkod || '').trim();
+    const rawCode = String(item.stokKodu || item.stok_kodu || item.code || '').trim();
+    const rawName = String(item.name || item.urunAdi || item.urun_adi || item.malHizmetAdi || item.aciklama || item.description || '').trim();
+
+    // Şirketin mevcut ürün kartlarını çekip Türkçe karakter güvenli (İ/i, I/ı, Ü/ü, Ş/ş, Ğ/ğ, Ö/ö, Ç/ç) eşleştir
+    if (rawBarcode || rawCode || rawName) {
+      const allRs = await client.execute({
+        sql: 'SELECT id, stok_kodu, barkod, urun_adi, urun_tipi, birim_carpani, aktif FROM stok_urunler WHERE company_id = ? ORDER BY aktif DESC, rowid ASC',
+        args: [companyId]
       });
-      if (bRs.rows.length > 0) {
-        return {
-          id: bRs.rows[0].id,
-          urunTipi: String(bRs.rows[0].urun_tipi || 'STOK').toUpperCase(),
-          birimCarpani: Number(bRs.rows[0].birim_carpani) > 0 ? Number(bRs.rows[0].birim_carpani) : 1,
-        };
+      const rows = allRs.rows || [];
+
+      const candidateCodes = [rawBarcode, rawCode].filter(Boolean);
+      for (const cand of candidateCodes) {
+        const cExact = normTr(cand);
+        const cComp = compactCode(cand);
+        const hit =
+          rows.find((r) => (r.barkod && normTr(r.barkod) === cExact) || (r.stok_kodu && normTr(r.stok_kodu) === cExact)) ||
+          (cComp.length >= 2
+            ? rows.find(
+                (r) =>
+                  (r.barkod && compactCode(r.barkod) === cComp) ||
+                  (r.stok_kodu && compactCode(r.stok_kodu) === cComp) ||
+                  (r.urun_adi && compactCode(r.urun_adi) === cComp)
+              )
+            : null);
+        if (hit) return toInfo(hit);
       }
-    }
 
-    if (item.stokKodu) {
-      const kRs = await client.execute({
-        sql: 'SELECT id, urun_tipi, birim_carpani FROM stok_urunler WHERE company_id = ? AND LOWER(stok_kodu) = LOWER(?) ORDER BY aktif DESC LIMIT 1',
-        args: [companyId, String(item.stokKodu).trim()]
-      });
-      if (kRs.rows.length > 0) {
-        return {
-          id: kRs.rows[0].id,
-          urunTipi: String(kRs.rows[0].urun_tipi || 'STOK').toUpperCase(),
-          birimCarpani: Number(kRs.rows[0].birim_carpani) > 0 ? Number(kRs.rows[0].birim_carpani) : 1,
-        };
-      }
-    }
-
-    const name = String(item.name || item.urunAdi || item.malHizmetAdi || item.aciklama || item.description || '').trim();
-    if (name) {
-      const nRs = await client.execute({
-        sql: 'SELECT id, urun_tipi, birim_carpani FROM stok_urunler WHERE company_id = ? AND LOWER(urun_adi) = LOWER(?) ORDER BY aktif DESC LIMIT 1',
-        args: [companyId, name]
-      });
-      if (nRs.rows.length > 0) {
-        return {
-          id: nRs.rows[0].id,
-          urunTipi: String(nRs.rows[0].urun_tipi || 'STOK').toUpperCase(),
-          birimCarpani: Number(nRs.rows[0].birim_carpani) > 0 ? Number(nRs.rows[0].birim_carpani) : 1,
-        };
+      if (rawName) {
+        const nExact = normTr(rawName);
+        const nComp = compactCode(rawName);
+        const hitByName =
+          rows.find(
+            (r) =>
+              normTr(r.urun_adi) === nExact ||
+              (r.barkod && normTr(r.barkod) === nExact) ||
+              (r.stok_kodu && normTr(r.stok_kodu) === nExact)
+          ) ||
+          (nComp.length >= 3
+            ? rows.find((r) => compactCode(r.urun_adi) === nComp)
+            : null);
+        if (hitByName) return toInfo(hitByName);
       }
     }
 
     const reqTip = String(item.urunTipi || item.urun_tipi || 'STOK').toUpperCase() === 'HIZMET' ? 'HIZMET' : 'STOK';
-    if (reqTip === 'HIZMET' && !name && !item.barcode && !item.stokKodu) {
+    if (reqTip === 'HIZMET' && !rawName && !rawBarcode && !rawCode) {
+      return null;
+    }
+
+    // "Mal/Hizmet" veya boş jenerik açıklama satırlarından anlamsız ürün kartı açılmasını önle
+    const genericPlaceholders = new Set(['mal/hizmet', 'satış faturası', 'iade faturası', 'muhtelif işlemler', '']);
+    if (!rawBarcode && !rawCode && genericPlaceholders.has(normTr(rawName))) {
       return null;
     }
 
     const newId = uuidv4();
-    const cleanName = name || (item.barcode ? `Ürün (${item.barcode})` : '') || (item.stokKodu ? `Ürün (${item.stokKodu})` : '') || 'İsimsiz Ürün';
-    const autoCode = `STK-${companyId}-${Date.now().toString().slice(-6)}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const cleanName = rawName || (rawBarcode ? `Ürün (${rawBarcode})` : '') || (rawCode ? `Ürün (${rawCode})` : '') || 'İsimsiz Ürün';
+    const autoCode = rawCode || `STK-${companyId}-${Date.now().toString().slice(-6)}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
     const unitPrice = parseFloat(item.price || item.birimFiyat) || 0;
 
     await client.execute({
       sql: `INSERT INTO stok_urunler (
         id, stok_kodu, barkod, urun_adi, urun_tipi, birim_carpani, ana_birim, minimum_stok, aktif, birim_fiyat, company_id
       ) VALUES (?, ?, ?, ?, ?, 1, 'Adet', ?, 1, ?, ?)`,
-      args: [newId, autoCode, item.barcode || null, cleanName, reqTip, reqTip === 'HIZMET' ? 0 : 5, unitPrice, companyId]
+      args: [newId, autoCode, rawBarcode || null, cleanName, reqTip, reqTip === 'HIZMET' ? 0 : 5, unitPrice, companyId]
     });
 
     console.log(`[StockSyncService] Otomatik yeni stok ürünü açıldı: ${cleanName} (${autoCode}, ${reqTip})`);
@@ -327,7 +343,7 @@ class StockSyncService {
     const exMovRs = await client.execute({
       sql: `SELECT * FROM stok_hareketler
             WHERE company_id = ? AND bagli_fatura_id = ? AND (iptal IS NULL OR iptal = 0)
-            ORDER BY created_at ASC, id ASC`,
+            ORDER BY rowid ASC, id ASC`,
       args: [companyId, faturaId]
     });
     const existingMovs = [...exMovRs.rows];
