@@ -1,3 +1,5 @@
+import https from 'https';
+import { fetch as crossFetch } from 'cross-fetch';
 import { createClient } from '@libsql/client';
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
@@ -5,10 +7,142 @@ import bcrypt from 'bcryptjs';
 const url = process.env.TEST_SQLITE_URL || process.env.TURSO_URL;
 const authToken = process.env.TEST_SQLITE_URL ? undefined : process.env.TURSO_AUTH_TOKEN;
 
-export const client = url ? createClient({
-  url: url,
-  authToken: authToken,
-}) : null;
+// Turso AWS ALB boşta kalan (idle) TLS soketlerini ~60sn'de kapattığı için
+// Node keep-alive havuzundaki soketleri 30sn'de temizleyerek "socket hang up" hatasını önler.
+const tursoHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 10000,
+  maxSockets: 32,
+  maxFreeSockets: 6,
+  timeout: 30000,
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isTransientNetworkError(err) {
+  const msg = `${err?.message || ''} ${err?.cause?.message || ''} ${err?.code || ''}`.toLowerCase();
+  return (
+    msg.includes('socket hang up') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('epipe') ||
+    msg.includes('eai_again') ||
+    msg.includes('enotfound') ||
+    msg.includes('econnrefused') ||
+    msg.includes('socket disconnected') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network timeout') ||
+    msg.includes('und_err_socket')
+  );
+}
+
+/**
+ * @libsql/hrana-client için özel dayanıklı HTTP fetch katmanı:
+ * - İstek gövdesini (POST /v2/pipeline) bellekte tamponlar.
+ * - Boşta kalmış TLS soketi koparsa ("socket hang up" / ECONNRESET / 502-504)
+ *   havuz dışı yepyeni bir TLS bağlantısıyla otomatik olarak yeniden dener.
+ */
+export async function resilientTursoFetch(input, init) {
+  const isReqObj = input && typeof input === 'object' && typeof input.url === 'string';
+  const targetUrl = isReqObj ? input.url : String(input);
+  const method = (init?.method || (isReqObj ? input.method : 'GET') || 'GET').toUpperCase();
+
+  const headersObj = {};
+  const srcHeaders = init?.headers || (isReqObj ? input.headers : null);
+  if (srcHeaders) {
+    if (typeof srcHeaders.forEach === 'function') {
+      srcHeaders.forEach((v, k) => {
+        headersObj[k] = v;
+      });
+    } else if (typeof srcHeaders === 'object') {
+      Object.assign(headersObj, srcHeaders);
+    }
+  }
+
+  let bodyBuf = undefined;
+  if (init?.body !== undefined && init?.body !== null) {
+    bodyBuf = Buffer.isBuffer(init.body) || typeof init.body === 'string'
+      ? init.body
+      : Buffer.from(init.body);
+  } else if (isReqObj && method !== 'GET' && method !== 'HEAD') {
+    const ab = await input.arrayBuffer();
+    if (ab && ab.byteLength > 0) {
+      bodyBuf = Buffer.from(ab);
+    }
+  }
+
+  const maxAttempts = 4;
+  let lastError = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const useHttps = targetUrl.startsWith('https:');
+    const agent = useHttps
+      ? (attempt === 0 ? tursoHttpsAgent : new https.Agent({ keepAlive: false, timeout: 30000 }))
+      : undefined;
+
+    try {
+      const resp = await crossFetch(targetUrl, {
+        method,
+        headers: headersObj,
+        body: bodyBuf,
+        agent,
+      });
+
+      if ((resp.status === 502 || resp.status === 503 || resp.status === 504 || resp.status === 429) && attempt < maxAttempts - 1) {
+        await resp.text().catch(() => {});
+        await sleep(150 * Math.pow(2, attempt));
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxAttempts - 1 && isTransientNetworkError(err)) {
+        const delayMs = 120 * Math.pow(2, attempt);
+        console.warn(`[TursoDB] Geçici soket kopması yakalandı (${err.message}), temiz bağlantıyla yeniden deneniyor (${attempt + 1}/${maxAttempts - 1})...`);
+        await sleep(delayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError;
+}
+
+function createResilientClient(dbUrl, token) {
+  const raw = createClient({
+    url: dbUrl,
+    authToken: token,
+    fetch: resilientTursoFetch,
+  });
+
+  const withRetry = async (fnName, args) => {
+    const maxRetries = 3;
+    for (let i = 0; i < maxRetries; i++) {
+      try {
+        return await raw[fnName](...args);
+      } catch (err) {
+        if (i < maxRetries - 1 && isTransientNetworkError(err)) {
+          await sleep(150 * (i + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
+
+  return new Proxy(raw, {
+    get(target, prop, receiver) {
+      if (prop === 'execute' || prop === 'batch' || prop === 'executeMultiple') {
+        return (...args) => withRetry(prop, args);
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+export const client = url ? createResilientClient(url, authToken) : null;
 
 export const SCHEMA_VERSION = '2026_12_16_v1';
 
