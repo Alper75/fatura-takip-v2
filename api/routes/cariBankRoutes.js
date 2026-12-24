@@ -4,10 +4,18 @@ import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { XMLParser } from 'fast-xml-parser';
 import { client } from '../db.js';
-import { authMiddleware } from '../auth.js';
+import { authMiddleware, permissionMiddleware } from '../auth.js';
 import { xmlParser, n } from '../utils/shared.js';
 
 const router = express.Router();
+
+const anyCariOrBankPermission = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
+  if (req.user.role === 'super_admin' || req.user.role === 'admin') return next();
+  const p = req.user.permissions || {};
+  if (p.cariler === true || p.bankaFinans === true) return next();
+  return res.status(403).json({ success: false, message: 'Bu işlem için yetkiniz bulunmamaktadır (cariler/bankaFinans).' });
+};
 const tcmbRateCache = new Map();
 const TCMB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -42,7 +50,7 @@ function buildMovementHash(companyId, item, seq = 0) {
   return crypto.createHash('sha1').update(raw).digest('hex');
 }
 
-router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) => {
+router.post('/api/reconciliation/batch-close', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   const { matches } = req.body; // Array of { hareketId, faturaId, faturaTipi: 'satis'|'alis', odemeTarihi, tutar }
   if (!Array.isArray(matches) || matches.length === 0) {
     return res.status(400).json({ success: false, message: 'Eşleşme listesi boş.' });
@@ -68,7 +76,7 @@ router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) 
 
       const newPaid = Math.min(totalAmount, Math.round((currentPaid + paymentAmount) * 100) / 100);
       const newRemaining = Math.max(0, Math.round((totalAmount - newPaid) * 100) / 100);
-      const newStatus = newRemaining <= 0.05 ? 'odendi' : 'kismi_odendi';
+      const newStatus = newRemaining <= 0.005 ? 'odendi' : 'kismi_odendi';
 
       // Faturayı ödendi / kısmi ödendi yap
       await client.execute({
@@ -81,7 +89,7 @@ router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) 
         await client.execute({
           sql: `UPDATE cari_hareketler SET bagli_fatura_id = ?, cari_id = COALESCE(NULLIF(cari_id, ''), ?) WHERE id = ? AND company_id = ?`,
           args: [m.faturaId, invRow?.cari_id || null, m.hareketId, req.user.companyId]
-        }).catch(() => {});
+        }).catch(() => { });
       }
 
       // Fatura tahsilat/ödeme geçmişine kaydet
@@ -100,7 +108,7 @@ router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) 
             newStatus === 'odendi' ? 'Otomatik Banka Eşleştirme (Tam Kapama)' : 'Otomatik Banka Eşleştirme (Kısmi Ödeme)',
             m.hareketId || null
           ]
-        }).catch(() => {});
+        }).catch(() => { });
       }
 
       closedCount++;
@@ -116,29 +124,29 @@ router.post('/api/reconciliation/batch-close', authMiddleware, async (req, res) 
 // --- LUCA AKTARIM DURUMU (KALICI VERİTABANI KAYDI) ---
 // ==========================================
 
-router.get('/api/cariler', authMiddleware, async (req, res) => {
+router.get('/api/cariler', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM cariler WHERE company_id = ? ORDER BY olusturma_tarihi DESC',
       args: [req.user.companyId]
     });
-    const mapped = rs.rows.map(r => ({ 
-      id: r.id, 
-      tip: r.tip, 
-      unvan: r.unvan, 
-      vknTckn: r.vkn_tckn, 
-      vergiDairesi: r.vergi_dairesi, 
-      adres: r.adres, 
-      telefon: r.telefon, 
-      eposta: r.eposta, 
+    const mapped = rs.rows.map(r => ({
+      id: r.id,
+      tip: r.tip,
+      unvan: r.unvan,
+      vknTckn: r.vkn_tckn,
+      vergiDairesi: r.vergi_dairesi,
+      adres: r.adres,
+      telefon: r.telefon,
+      eposta: r.eposta,
       muhasebeKodu: r.muhasebe_kodu,
-      olusturmaTarihi: r.olusturma_tarihi 
+      olusturmaTarihi: r.olusturma_tarihi
     }));
     res.json({ success: true, data: mapped });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/cariler', authMiddleware, async (req, res) => {
+router.post('/api/cariler', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   const f = req.body;
   try {
     await client.execute({
@@ -148,7 +156,7 @@ router.post('/api/cariler', authMiddleware, async (req, res) => {
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
-router.post('/api/cariler/bulk-import', authMiddleware, async (req, res) => {
+router.post('/api/cariler/bulk-import', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   const { cariler } = req.body;
   if (!cariler || !Array.isArray(cariler)) {
     return res.status(400).json({ success: false, message: 'Geçersiz veri formatı' });
@@ -158,17 +166,17 @@ router.post('/api/cariler/bulk-import', authMiddleware, async (req, res) => {
     let successCount = 0;
     for (const cari of cariler) {
       if (!cari.unvan) continue;
-      
+
       const id = 'c' + Date.now() + Math.random().toString(36).substr(2, 5);
       const tip = cari.tip || 'musteri';
-      
+
       // VKN veya muhasebe kodu ile eşleşen var mı kontrol et
       let targetId = null;
       if (cari.muhasebeKodu) {
         const rs = await client.execute({ sql: 'SELECT id FROM cariler WHERE muhasebe_kodu = ? AND company_id = ?', args: [cari.muhasebeKodu, req.user.companyId] });
         if (rs.rows.length > 0) targetId = rs.rows[0].id;
       }
-      
+
       if (!targetId && cari.vknTckn) {
         const rs = await client.execute({ sql: 'SELECT id FROM cariler WHERE vkn_tckn = ? AND company_id = ?', args: [cari.vknTckn, req.user.companyId] });
         if (rs.rows.length > 0) targetId = rs.rows[0].id;
@@ -195,7 +203,7 @@ router.post('/api/cariler/bulk-import', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/cariler/:id', authMiddleware, async (req, res) => {
+router.put('/api/cariler/:id', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   const f = req.body;
   try {
     const oldRs = await client.execute({
@@ -224,7 +232,7 @@ router.put('/api/cariler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/cariler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/cariler/:id', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   try {
     await client.batch([
       {
@@ -324,22 +332,22 @@ router.get('/api/kur', async (req, res) => {
   }
 });
 
-router.get('/api/cari-hareketler', authMiddleware, async (req, res) => {
+router.get('/api/cari-hareketler', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM cari_hareketler WHERE company_id = ? ORDER BY tarih DESC',
       args: [req.user.companyId]
     });
-    const mapped = rs.rows.map(r => ({ 
-      id: r.id, 
-      cariId: r.cari_id, 
-      tarih: r.tarih, 
-      islemTuru: r.islem_turu, 
-      tutar: r.tutar, 
-      aciklama: r.aciklama, 
-      bagliFaturaId: r.bagli_fatura_id, 
-      bankaId: r.banka_id, 
-      dekontDosya: r.dekont_dosya, 
+    const mapped = rs.rows.map(r => ({
+      id: r.id,
+      cariId: r.cari_id,
+      tarih: r.tarih,
+      islemTuru: r.islem_turu,
+      tutar: r.tutar,
+      aciklama: r.aciklama,
+      bagliFaturaId: r.bagli_fatura_id,
+      bankaId: r.banka_id,
+      dekontDosya: r.dekont_dosya,
       olusturmaTarihi: r.olusturma_tarihi,
       kategoriId: r.kategori_id,
       muhasebeKodu: r.muhasebe_kodu,
@@ -352,7 +360,7 @@ router.get('/api/cari-hareketler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/cari-hareketler', authMiddleware, async (req, res) => {
+router.post('/api/cari-hareketler', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   const f = req.body;
   try {
     const safeCariId = f.cariId || 'sistem';
@@ -381,7 +389,7 @@ router.post('/api/cari-hareketler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/cari-hareketler/bulk', authMiddleware, async (req, res) => {
+router.post('/api/cari-hareketler/bulk', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   const { items, deduplicate = true } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.json({ success: true, insertedCount: 0, skippedCount: 0, inserted: [] });
@@ -521,7 +529,7 @@ router.post('/api/cari-hareketler/bulk', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
+router.put('/api/cari-hareketler/:id', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   const f = req.body;
   try {
     const rs = await client.execute({
@@ -541,7 +549,7 @@ router.put('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
       if (ArtisTurleri.includes(old.islem_turu)) degisim = -amount;
       else if (AzalisTurleri.includes(old.islem_turu)) degisim = amount;
       else if (old.islem_turu === 'transfer') {
-        if ((old.aciklama||'').toUpperCase().includes('GELEN')) degisim = -amount;
+        if ((old.aciklama || '').toUpperCase().includes('GELEN')) degisim = -amount;
         else degisim = amount;
       }
       if (degisim !== 0) {
@@ -579,7 +587,7 @@ router.put('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
       if (ArtisTurleri.includes(updatedIslemTuru)) degisim = amount;
       else if (AzalisTurleri.includes(updatedIslemTuru)) degisim = -amount;
       else if (updatedIslemTuru === 'transfer') {
-        if ((updatedAciklama||'').toUpperCase().includes('GELEN')) degisim = amount;
+        if ((updatedAciklama || '').toUpperCase().includes('GELEN')) degisim = amount;
         else degisim = -amount;
       }
       if (degisim !== 0) {
@@ -723,7 +731,7 @@ async function deleteMovementsInternal(companyId, rawIds) {
   return { deletedIds: allIds };
 }
 
-router.post('/api/cari-hareketler/bulk-delete', authMiddleware, async (req, res) => {
+router.post('/api/cari-hareketler/bulk-delete', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   try {
     const { ids } = req.body || {};
     const result = await deleteMovementsInternal(req.user.companyId, ids);
@@ -733,7 +741,7 @@ router.post('/api/cari-hareketler/bulk-delete', authMiddleware, async (req, res)
   }
 });
 
-router.delete('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/cari-hareketler/:id', authMiddleware, anyCariOrBankPermission, async (req, res) => {
   try {
     const result = await deleteMovementsInternal(req.user.companyId, [req.params.id]);
     res.json({ success: true, deletedIds: result.deletedIds });
@@ -745,7 +753,7 @@ router.delete('/api/cari-hareketler/:id', authMiddleware, async (req, res) => {
 // --- SATIŞ FATURALARI ---
 // ============================================================
 
-router.get('/api/cek-senetler', authMiddleware, async (req, res) => {
+router.get('/api/cek-senetler', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM cek_senetler WHERE company_id = ? ORDER BY vade_tarihi ASC',
@@ -756,18 +764,18 @@ router.get('/api/cek-senetler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/cek-senetler', authMiddleware, async (req, res) => {
+router.post('/api/cek-senetler', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   const c = req.body;
   try {
     await client.execute({
       sql: 'INSERT INTO cek_senetler (id,tip,islem_tipi,cari_id,belge_no,tutar,vade_tarihi,verilis_tarihi,durum,aciklama,company_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      args: [n(c.id),n(c.tip),n(c.islemTipi),n(c.cariId),n(c.belgeNo),n(c.tutar),n(c.vadeTarihi),n(c.verilisTarihi),c.durum||'bekliyor',n(c.aciklama),req.user.companyId]
+      args: [n(c.id), n(c.tip), n(c.islemTipi), n(c.cariId), n(c.belgeNo), n(c.tutar), n(c.vadeTarihi), n(c.verilisTarihi), c.durum || 'bekliyor', n(c.aciklama), req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/cek-senetler/:id', authMiddleware, async (req, res) => {
+router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   const c = req.body;
   try {
     const oldRs = await client.execute({
@@ -797,7 +805,7 @@ router.put('/api/cek-senetler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/cek-senetler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM cek_senetler WHERE id=? AND company_id = ?',
@@ -806,7 +814,7 @@ router.delete('/api/cek-senetler/:id', authMiddleware, async (req, res) => {
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
-router.get('/api/banka-hesaplari', authMiddleware, async (req, res) => {
+router.get('/api/banka-hesaplari', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `
@@ -837,29 +845,29 @@ router.get('/api/banka-hesaplari', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/banka-hesaplari', authMiddleware, async (req, res) => {
+router.post('/api/banka-hesaplari', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   const b = req.body;
   try {
     await client.execute({
       sql: 'INSERT INTO banka_hesaplari (id,hesap_adi,banka_adi,iban,hesap_no,kart_no,doviz_turu,acilis_bakiyesi,guncel_bakiye,company_id,muhasebe_kodu) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      args: [n(b.id),n(b.hesapAdi),n(b.bankaAdi),n(b.iban),n(b.hesapNo),n(b.kartNo),n(b.dovizTuru)||'TRY',n(b.acilisBakiyesi)||0,n(b.guncelBakiye)||0,req.user.companyId,n(b.muhasebeKodu)]
+      args: [n(b.id), n(b.hesapAdi), n(b.bankaAdi), n(b.iban), n(b.hesapNo), n(b.kartNo), n(b.dovizTuru) || 'TRY', n(b.acilisBakiyesi) || 0, n(b.guncelBakiye) || 0, req.user.companyId, n(b.muhasebeKodu)]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/banka-hesaplari/:id', authMiddleware, async (req, res) => {
+router.put('/api/banka-hesaplari/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   const b = req.body;
   try {
     await client.execute({
       sql: 'UPDATE banka_hesaplari SET hesap_adi=?,banka_adi=?,iban=?,hesap_no=?,kart_no=?,doviz_turu=?,acilis_bakiyesi=?,guncel_bakiye=?,muhasebe_kodu=? WHERE id=? AND company_id = ?',
-      args: [n(b.hesapAdi),n(b.bankaAdi),n(b.iban),n(b.hesapNo),n(b.kartNo),n(b.dovizTuru),n(b.acilisBakiyesi),n(b.guncelBakiye),n(b.muhasebeKodu),req.params.id, req.user.companyId]
+      args: [n(b.hesapAdi), n(b.bankaAdi), n(b.iban), n(b.hesapNo), n(b.kartNo), n(b.dovizTuru), n(b.acilisBakiyesi), n(b.guncelBakiye), n(b.muhasebeKodu), req.params.id, req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/banka-hesaplari/:id', authMiddleware, async (req, res) => {
+router.delete('/api/banka-hesaplari/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM banka_hesaplari WHERE id=? AND company_id = ?',
@@ -887,7 +895,7 @@ router.post('/api/masraf-kurallari', authMiddleware, async (req, res) => {
   try {
     await client.execute({
       sql: 'INSERT INTO masraf_kurallari (id,anahtar_kelime,islem_turu,aciklama,company_id,kategori_id,muhasebe_kodu) VALUES (?,?,?,?,?,?,?)',
-      args: [n(m.id),n(m.anahtarKelime),n(m.islemTuru),n(m.aciklama),req.user.companyId,n(m.kategoriId),n(m.muhasebeKodu)]
+      args: [n(m.id), n(m.anahtarKelime), n(m.islemTuru), n(m.aciklama), req.user.companyId, n(m.kategoriId), n(m.muhasebeKodu)]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -909,10 +917,10 @@ router.get('/api/kesilecek-faturalar', authMiddleware, async (req, res) => {
       sql: 'SELECT * FROM kesilecek_faturalar WHERE company_id = ? ORDER BY olusturma_tarihi DESC',
       args: [req.user.companyId]
     });
-    const mapped = rs.rows.map(r => ({ 
-      id: r.id, ad: r.ad, soyad: r.soyad, vknTckn: r.vkn_tckn, vergiDairesi: r.vergi_dairesi, 
-      adres: r.adres, il: r.il, ilce: r.ilce, tutar: r.tutar, kdvDahil: !!r.kdv_dahil, 
-      kdvOrani: r.kdv_orani, faturaTarihi: r.fatura_tarihi, aciklama: r.aciklama, 
+    const mapped = rs.rows.map(r => ({
+      id: r.id, ad: r.ad, soyad: r.soyad, vknTckn: r.vkn_tckn, vergiDairesi: r.vergi_dairesi,
+      adres: r.adres, il: r.il, ilce: r.ilce, tutar: r.tutar, kdvDahil: !!r.kdv_dahil,
+      kdvOrani: r.kdv_orani, faturaTarihi: r.fatura_tarihi, aciklama: r.aciklama,
       olusturmaTarihi: r.olusturma_tarihi, durum: r.durum, cariId: r.cari_id,
       gibUuid: r.gib_uuid, faturaNo: r.fatura_no
     }));
@@ -925,7 +933,7 @@ router.post('/api/kesilecek-faturalar', authMiddleware, async (req, res) => {
   try {
     await client.execute({
       sql: 'INSERT INTO kesilecek_faturalar (id,ad,soyad,vkn_tckn,vergi_dairesi,adres,il,ilce,tutar,kdv_dahil,kdv_orani,fatura_tarihi,aciklama,olusturma_tarihi,durum,cari_id,company_id,gib_uuid,fatura_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      args: [n(f.id),n(f.ad),n(f.soyad),n(f.vknTckn),n(f.vergiDairesi),n(f.adres),n(f.il),n(f.ilce),n(f.tutar),f.kdvDahil?1:0,n(f.kdvOrani),n(f.faturaTarihi),n(f.aciklama),n(f.olusturmaTarihi),n(f.durum)||'bekliyor',n(f.cariId),req.user.companyId,n(f.gibUuid),n(f.faturaNo)]
+      args: [n(f.id), n(f.ad), n(f.soyad), n(f.vknTckn), n(f.vergiDairesi), n(f.adres), n(f.il), n(f.ilce), n(f.tutar), f.kdvDahil ? 1 : 0, n(f.kdvOrani), n(f.faturaTarihi), n(f.aciklama), n(f.olusturmaTarihi), n(f.durum) || 'bekliyor', n(f.cariId), req.user.companyId, n(f.gibUuid), n(f.faturaNo)]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -936,7 +944,7 @@ router.put('/api/kesilecek-faturalar/:id', authMiddleware, async (req, res) => {
   try {
     await client.execute({
       sql: 'UPDATE kesilecek_faturalar SET ad=?,soyad=?,vkn_tckn=?,vergi_dairesi=?,adres=?,il=?,ilce=?,tutar=?,kdv_dahil=?,kdv_orani=?,fatura_tarihi=?,aciklama=?,durum=?,cari_id=?,gib_uuid=?,fatura_no=? WHERE id=? AND company_id = ?',
-      args: [n(f.ad),n(f.soyad),n(f.vknTckn),n(f.vergiDairesi),n(f.adres),n(f.il),n(f.ilce),n(f.tutar),f.kdvDahil?1:0,n(f.kdvOrani),n(f.faturaTarihi),n(f.aciklama),n(f.durum),n(f.cariId),n(f.gibUuid),n(f.faturaNo),req.params.id, req.user.companyId]
+      args: [n(f.ad), n(f.soyad), n(f.vknTckn), n(f.vergiDairesi), n(f.adres), n(f.il), n(f.ilce), n(f.tutar), f.kdvDahil ? 1 : 0, n(f.kdvOrani), n(f.faturaTarihi), n(f.aciklama), n(f.durum), n(f.cariId), n(f.gibUuid), n(f.faturaNo), req.params.id, req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }

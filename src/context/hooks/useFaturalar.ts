@@ -118,24 +118,22 @@ export function useFaturalar({
       if (!res || res.success === false) {
         throw new Error(res?.message || 'Satış faturası kaydedilemedi');
       }
+      if (formData.cariId) {
+        const yeniHareket: CariHareket = {
+          id: res.cariHareketId || ('ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5)),
+          cariId: formData.cariId, tarih: formData.faturaTarihi, islemTuru: 'satis_faturasi',
+          tutar: yeniFatura.alinanUcret,
+          aciklama: `Satış Faturası (${formData.ad || ''} ${formData.soyad || ''})`.trim(),
+          bagliFaturaId: yeniFatura.id, olusturmaTarihi: new Date().toISOString().split('T')[0], dekontDosya: null
+        };
+        setCariHareketler(prev => [yeniHareket, ...prev]);
+      }
     } catch (e) {
       console.error('Satış fatura eklenemedi:', e);
       setSatisFaturalari(prev => prev.filter(f => f.id !== yeniFatura.id));
       throw e;
     }
 
-    if (formData.cariId) {
-      const yeniHareket: CariHareket = {
-        id: 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-        cariId: formData.cariId, tarih: formData.faturaTarihi, islemTuru: 'satis_faturasi',
-        tutar: yeniFatura.alinanUcret,
-        aciklama: `Satış Faturası (${formData.ad || ''} ${formData.soyad || ''})`.trim(),
-        bagliFaturaId: yeniFatura.id, olusturmaTarihi: new Date().toISOString().split('T')[0], dekontDosya: null
-      };
-      setCariHareketler(prev => [yeniHareket, ...prev]);
-      try { await apiFetch('/api/cari-hareketler', { method: 'POST', body: JSON.stringify(yeniHareket) }); }
-      catch (e) { console.error('Cari hareket eklenemedi:', e); }
-    }
     return yeniFatura.id;
   }, []);
 
@@ -289,24 +287,22 @@ export function useFaturalar({
       if (!res || res.success === false) {
         throw new Error(res?.message || 'Alış faturası kaydedilemedi');
       }
+      if (formData.cariId) {
+        const yeniHareket: CariHareket = {
+          id: res.cariHareketId || ('ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5)),
+          cariId: formData.cariId, tarih: formData.faturaTarihi, islemTuru: 'alis_faturasi',
+          tutar: yeniFatura.toplamTutar,
+          aciklama: `Alış Faturası (${formData.tedarikciAdi})`,
+          bagliFaturaId: yeniFatura.id, olusturmaTarihi: new Date().toISOString().split('T')[0], dekontDosya: null
+        };
+        setCariHareketler(prev => [yeniHareket, ...prev]);
+      }
     } catch (e) {
       console.error('Alış fatura eklenemedi:', e);
       setAlisFaturalari(prev => prev.filter(f => f.id !== yeniFatura.id));
       throw e;
     }
 
-    if (formData.cariId) {
-      const yeniHareket: CariHareket = {
-        id: 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5),
-        cariId: formData.cariId, tarih: formData.faturaTarihi, islemTuru: 'alis_faturasi',
-        tutar: yeniFatura.toplamTutar,
-        aciklama: `Alış Faturası (${formData.tedarikciAdi})`,
-        bagliFaturaId: yeniFatura.id, olusturmaTarihi: new Date().toISOString().split('T')[0], dekontDosya: null
-      };
-      setCariHareketler(prev => [yeniHareket, ...prev]);
-      try { await apiFetch('/api/cari-hareketler', { method: 'POST', body: JSON.stringify(yeniHareket) }); }
-      catch (e) { console.error('Cari hareket eklenemedi:', e); }
-    }
     return yeniFatura.id;
   }, []);
 

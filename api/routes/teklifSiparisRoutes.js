@@ -64,9 +64,24 @@ router.post('/api/teklifler', authMiddleware, async (req, res) => {
     const year = new Date().getFullYear();
     const teklifNo = await generateNextDocNo('teklifler', 'teklif_no', `TK-${year}-`, companyId);
 
-    // 2. Onay Token Üret
+    // 2. Onay Token Üret ve kalem toplamlarını sunucu tarafında doğrula/hesapla
     const token = crypto.randomBytes(32).toString('hex');
-    const totalTutar = safeKalemler.reduce((sum, k) => sum + (Number(k.toplam_tutar) || 0), 0);
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const verifiedKalemler = safeKalemler.map((k) => {
+      const miktar = Math.max(0, Number(k.miktar) || 0);
+      const birimFiyat = Math.max(0, Number(k.birim_fiyat) || 0);
+      const iskontoOrani = Math.min(100, Math.max(0, Number(k.iskonto_orani) || 0));
+      const bruto = miktar * birimFiyat;
+      const iskontoTutari =
+        k.iskonto_tutari !== undefined && k.iskonto_tutari !== null && Number(k.iskonto_tutari) > 0
+          ? Math.min(bruto, Number(k.iskonto_tutari))
+          : round2(bruto * (iskontoOrani / 100));
+      const kdvOrani = k.kdv_orani !== undefined && k.kdv_orani !== null ? Math.max(0, Number(k.kdv_orani)) : 20;
+      const netMatrah = Math.max(0, bruto - iskontoTutari);
+      const serverToplam = round2(netMatrah * (1 + kdvOrani / 100));
+      return { ...k, miktar, birim_fiyat: birimFiyat, iskonto_orani: iskontoOrani, iskonto_tutari: iskontoTutari, kdv_orani: kdvOrani, toplam_tutar: serverToplam };
+    });
+    const totalTutar = round2(verifiedKalemler.reduce((sum, k) => sum + k.toplam_tutar, 0));
 
     const result = await client.execute({
       sql: `INSERT INTO teklifler (teklif_no, tarih, vade_tarihi, cari_id, musteri_adi, musteri_vkn, musteri_vergi_dairesi, musteri_adres, musteri_eposta, musteri_telefon, toplam_tutar, durum, notlar, onay_token, company_id)
@@ -77,20 +92,20 @@ router.post('/api/teklifler', authMiddleware, async (req, res) => {
     const teklifId = Number(result.lastInsertRowid);
 
     // 3. Kalemleri Ekle
-    if (safeKalemler.length > 0) {
-      const stmts = safeKalemler.map(k => ({
+    if (verifiedKalemler.length > 0) {
+      const stmts = verifiedKalemler.map(k => ({
         sql: `INSERT INTO teklif_kalemleri (teklif_id, urun_id, urun_adi, miktar, birim, birim_fiyat, iskonto_orani, iskonto_tutari, kdv_orani, toplam_tutar)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
            teklifId, n(k.urun_id), n(k.urun_adi), n(k.miktar), n(k.birim) || 'Adet',
-           n(k.birim_fiyat), n(k.iskonto_orani) || 0, n(k.iskonto_tutari) || 0,
-           k.kdv_orani !== undefined && k.kdv_orani !== null ? Number(k.kdv_orani) : 20, n(k.toplam_tutar)
+           n(k.birim_fiyat), k.iskonto_orani, k.iskonto_tutari,
+           k.kdv_orani, k.toplam_tutar
         ]
       }));
       await client.batch(stmts, "write");
     }
 
-    res.json({ success: true, id: teklifId, teklif_no: teklifNo, token });
+    res.json({ success: true, id: teklifId, teklif_no: teklifNo, toplam_tutar: totalTutar, token });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 

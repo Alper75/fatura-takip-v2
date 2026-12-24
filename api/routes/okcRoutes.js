@@ -111,6 +111,22 @@ router.post('/api/okc-records', authMiddleware, async (req, res) => {
     const id = b.id || `okc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const belgeTipi = b.belgeTipi === 'z_raporu' ? 'z_raporu' : 'okc_fis';
 
+    const matrahVal = num(b.matrah);
+    const kdvVal = num(b.kdvTutari);
+    const toplamVal = num(b.toplamTutar);
+    if (toplamVal < 0 || matrahVal < 0 || kdvVal < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ÖKC tutarları negatif olamaz.'
+      });
+    }
+    if ((matrahVal > 0 || kdvVal > 0 || toplamVal > 0) && Math.abs((matrahVal + kdvVal) - toplamVal) > 0.05) {
+      return res.status(400).json({
+        success: false,
+        message: `Matrah (${matrahVal.toFixed(2)}) + KDV (${kdvVal.toFixed(2)}) toplamı (${(matrahVal + kdvVal).toFixed(2)}) genel toplama (${toplamVal.toFixed(2)}) eşit değil.`
+      });
+    }
+
     let dosyaYolu = b.dosyaYolu || null;
     if (b.imageDataUrl && typeof b.imageDataUrl === 'string' && b.imageDataUrl.startsWith('data:')) {
       try {

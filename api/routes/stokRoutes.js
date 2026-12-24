@@ -511,7 +511,8 @@ router.get('/api/stok/sayimlar/:id', authMiddleware, async (req, res) => {
     });
     const kalemlerRs = await client.execute({
       sql: `SELECT id, sayim_id as sayimId, urun_id as urunId, 
-            sistem_miktari as sistemMiktari, sayim_miktari as sayimMiktari, fark
+            sistem_miktari as sistemMiktari, sayim_miktari as sayimMiktari,
+            (COALESCE(sayim_miktari, 0) - COALESCE(sistem_miktari, 0)) as fark
             FROM stok_sayim_kalemler WHERE sayim_id = ? AND company_id = ?`,
       args: [req.params.id, req.user.companyId]
     });
