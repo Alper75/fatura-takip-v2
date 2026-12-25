@@ -183,89 +183,118 @@ export async function reanalyzeEvrak(req, res) {
 }
 
 async function transferSingleEvrak(row, companyId) {
-  if (row.durum === 'aktarildi') return null;
+  if (row.durum === 'aktarildi' || row.durum === 'aktariliyor') return null;
 
-  let storedFilePath = null;
-  if (row.dosya_yolu && fs.existsSync(row.dosya_yolu)) {
-    const buf = fs.readFileSync(row.dosya_yolu);
-    storedFilePath = saveBufferFile(buf, row.dosya_adi || `${row.id}.jpg`, row.yon === 'ALIS' ? 'fisler' : 'faturalar');
-  }
-
-  let cariId = null;
-  if (row.cari_vkn) {
-    const cRs = await client.execute({
-      sql: 'SELECT id FROM cariler WHERE company_id = ? AND vkn_tckn = ? LIMIT 1',
-      args: [companyId, String(row.cari_vkn).trim()]
-    });
-    if (cRs.rows?.[0]?.id) cariId = cRs.rows[0].id;
-  }
-
-  const newFaturaId = uuidv4();
-  const tarih = row.fatura_tarihi || new Date().toISOString().split('T')[0];
-  const todayStr = new Date().toISOString().split('T')[0];
-
-  if (row.yon === 'SATIS') {
-    const adParts = String(row.cari_adi || 'Müşteri').trim().split(' ');
-    const ad = adParts[0] || 'Müşteri';
-    const soyad = adParts.slice(1).join(' ');
-    await client.execute({
-      sql: `INSERT INTO satis_faturalari
-            (id, fatura_no, tc_vkn, ad, soyad, adres, kdv_orani, alinan_ucret, matrah, kdv_tutari,
-             tevkifat_orani, tevkifat_tutari, stopaj_orani, stopaj_tutari, muhasebe_kodu,
-             pdf_dosya, pdf_dosya_adi, fatura_tarihi, odeme_durumu, cari_id, aciklama, olusturma_tarihi, company_id)
-            VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, '0', 0, '0', 0, ?, ?, ?, ?, 'odenmedi', ?, ?, ?, ?)`,
-      args: [
-        newFaturaId, n(row.fatura_no), n(row.cari_vkn) || '', ad, soyad,
-        Number(row.kdv_orani) || 20, Number(row.toplam_tutar) || 0, Number(row.matrah) || 0, Number(row.kdv_tutari) || 0,
-        n(row.muhasebe_kodu), storedFilePath, n(row.dosya_adi), tarih, cariId, n(row.mal_hizmet) || '', todayStr, companyId
-      ]
-    });
-    if (cariId) {
-      await client.execute({
-        sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        args: [uuidv4(), cariId, tarih, 'satis_faturasi', Number(row.toplam_tutar) || 0, `Satış Faturası (${row.fatura_no || ''})`, newFaturaId, todayStr, companyId]
-      });
-    }
-  } else {
-    const mahsupStr = typeof row.mahsup_satirlari === 'string' ? row.mahsup_satirlari : JSON.stringify(row.mahsup_satirlari || []);
-    await client.execute({
-      sql: `INSERT INTO alis_faturalari
-            (id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi,
-             toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari,
-             stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi,
-             odeme_durumu, cari_id, aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari, mahsup_satirlari)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', 0, '0', 0, ?, ?, ?, ?, 'odenmedi', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [
-        newFaturaId, n(row.fatura_no), tarih, n(row.cari_adi) || 'Tedarikçi', n(row.cari_vkn) || '', n(row.mal_hizmet) || '',
-        Number(row.toplam_tutar) || 0, Number(row.kdv_orani) || 20, Number(row.kdv_tutari) || 0, Number(row.matrah) || 0,
-        n(row.muhasebe_kodu), n(row.karsi_hesap_kodu), storedFilePath, n(row.dosya_adi),
-        cariId, n(row.mal_hizmet) || '', todayStr, companyId,
-        Number(row.kdv1) || 0, Number(row.kdv10) || 0, Number(row.kdv20) || 0, Number(row.oiv_tutari) || 0, mahsupStr
-      ]
-    });
-    if (cariId) {
-      await client.execute({
-        sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        args: [uuidv4(), cariId, tarih, 'alis_faturasi', Number(row.toplam_tutar) || 0, `Alış Faturası (${row.fatura_no || ''})`, newFaturaId, todayStr, companyId]
-      });
-    }
-    if (stockSyncService.isStockAccount(row.muhasebe_kodu) && row.mal_hizmet) {
-      await stockSyncService.syncInvoiceStockMovements(companyId, {
-        faturaId: newFaturaId,
-        faturaTipi: 'alis',
-        items: [{ name: row.mal_hizmet, miktar: 1, birimFiyat: Number(row.matrah) || Number(row.toplam_tutar) || 0 }],
-        faturaNo: row.fatura_no,
-        faturaTarihi: tarih,
-        muhasebeKodu: row.muhasebe_kodu,
-      }).catch((err) => console.warn('[EvrakHavuzu] Stok senkronizasyon uyarısı:', err.message));
-    }
-  }
-
-  await client.execute({
-    sql: "UPDATE evrak_havuzu SET durum = 'aktarildi', aktarilan_fatura_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    args: [newFaturaId, row.id]
+  // Atomik durum kilidi: aynı evrakın eşzamanlı iki istekte çift aktarılmasını önle
+  const lockRs = await client.execute({
+    sql: "UPDATE evrak_havuzu SET durum = 'aktariliyor', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ? AND durum NOT IN ('aktarildi', 'aktariliyor')",
+    args: [row.id, companyId]
   });
-  return newFaturaId;
+  if (!lockRs.rowsAffected) {
+    return null;
+  }
+
+  try {
+    let storedFilePath = null;
+    if (row.dosya_yolu && fs.existsSync(row.dosya_yolu)) {
+      const buf = fs.readFileSync(row.dosya_yolu);
+      storedFilePath = saveBufferFile(buf, row.dosya_adi || `${row.id}.jpg`, row.yon === 'ALIS' ? 'fisler' : 'faturalar');
+    }
+
+    let cariId = null;
+    if (row.cari_vkn) {
+      const cRs = await client.execute({
+        sql: 'SELECT id FROM cariler WHERE company_id = ? AND vkn_tckn = ? LIMIT 1',
+        args: [companyId, String(row.cari_vkn).trim()]
+      });
+      if (cRs.rows?.[0]?.id) cariId = cRs.rows[0].id;
+    }
+
+    const newFaturaId = uuidv4();
+    const tarih = row.fatura_tarihi || new Date().toISOString().split('T')[0];
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    if (row.yon === 'SATIS') {
+      const adParts = String(row.cari_adi || 'Müşteri').trim().split(' ');
+      const ad = adParts[0] || 'Müşteri';
+      const soyad = adParts.slice(1).join(' ');
+      const stmts = [
+        {
+          sql: `INSERT INTO satis_faturalari
+                (id, fatura_no, tc_vkn, ad, soyad, adres, kdv_orani, alinan_ucret, matrah, kdv_tutari,
+                 tevkifat_orani, tevkifat_tutari, stopaj_orani, stopaj_tutari, muhasebe_kodu,
+                 pdf_dosya, pdf_dosya_adi, fatura_tarihi, odeme_durumu, cari_id, aciklama, olusturma_tarihi, company_id)
+                VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, '0', 0, '0', 0, ?, ?, ?, ?, 'odenmedi', ?, ?, ?, ?)`,
+          args: [
+            newFaturaId, n(row.fatura_no), n(row.cari_vkn) || '', ad, soyad,
+            Number(row.kdv_orani) || 20, Number(row.toplam_tutar) || 0, Number(row.matrah) || 0, Number(row.kdv_tutari) || 0,
+            n(row.muhasebe_kodu), storedFilePath, n(row.dosya_adi), tarih, cariId, n(row.mal_hizmet) || '', todayStr, companyId
+          ]
+        }
+      ];
+      if (cariId) {
+        stmts.push({
+          sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [uuidv4(), cariId, tarih, 'satis_faturasi', Number(row.toplam_tutar) || 0, `Satış Faturası (${row.fatura_no || ''})`, newFaturaId, todayStr, companyId]
+        });
+      }
+      stmts.push({
+        sql: "UPDATE evrak_havuzu SET durum = 'aktarildi', aktarilan_fatura_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ?",
+        args: [newFaturaId, row.id, companyId]
+      });
+      await client.batch(stmts, 'write');
+    } else {
+      const mahsupStr = typeof row.mahsup_satirlari === 'string' ? row.mahsup_satirlari : JSON.stringify(row.mahsup_satirlari || []);
+      const stmts = [
+        {
+          sql: `INSERT INTO alis_faturalari
+                (id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi,
+                 toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari,
+                 stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi,
+                 odeme_durumu, cari_id, aciklama, olusturma_tarihi, company_id, kdv1, kdv10, kdv20, oiv_tutari, mahsup_satirlari)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', 0, '0', 0, ?, ?, ?, ?, 'odenmedi', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            newFaturaId, n(row.fatura_no), tarih, n(row.cari_adi) || 'Tedarikçi', n(row.cari_vkn) || '', n(row.mal_hizmet) || '',
+            Number(row.toplam_tutar) || 0, Number(row.kdv_orani) || 20, Number(row.kdv_tutari) || 0, Number(row.matrah) || 0,
+            n(row.muhasebe_kodu), n(row.karsi_hesap_kodu), storedFilePath, n(row.dosya_adi),
+            cariId, n(row.mal_hizmet) || '', todayStr, companyId,
+            Number(row.kdv1) || 0, Number(row.kdv10) || 0, Number(row.kdv20) || 0, Number(row.oiv_tutari) || 0, mahsupStr
+          ]
+        }
+      ];
+      if (cariId) {
+        stmts.push({
+          sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [uuidv4(), cariId, tarih, 'alis_faturasi', Number(row.toplam_tutar) || 0, `Alış Faturası (${row.fatura_no || ''})`, newFaturaId, todayStr, companyId]
+        });
+      }
+      stmts.push({
+        sql: "UPDATE evrak_havuzu SET durum = 'aktarildi', aktarilan_fatura_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ?",
+        args: [newFaturaId, row.id, companyId]
+      });
+      await client.batch(stmts, 'write');
+
+      if (stockSyncService.isStockAccount(row.muhasebe_kodu) && row.mal_hizmet) {
+        await stockSyncService.syncInvoiceStockMovements(companyId, {
+          faturaId: newFaturaId,
+          faturaTipi: 'alis',
+          items: [{ name: row.mal_hizmet, miktar: 1, birimFiyat: Number(row.matrah) || Number(row.toplam_tutar) || 0 }],
+          faturaNo: row.fatura_no,
+          faturaTarihi: tarih,
+          muhasebeKodu: row.muhasebe_kodu,
+        }).catch((err) => console.warn('[EvrakHavuzu] Stok senkronizasyon uyarısı:', err.message));
+      }
+    }
+
+    return newFaturaId;
+  } catch (err) {
+    // Hata durumunda kilidi 'hazir' olarak geri aç
+    await client.execute({
+      sql: "UPDATE evrak_havuzu SET durum = 'hazir', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ? AND durum = 'aktariliyor'",
+      args: [row.id, companyId]
+    }).catch((revertErr) => console.warn('[EvrakHavuzu] Durum geri alma hatası:', revertErr.message));
+    throw err;
+  }
 }
 
 export async function approveEvrak(req, res) {
@@ -278,10 +307,13 @@ export async function approveEvrak(req, res) {
       return res.status(404).json({ success: false, message: 'Evrak bulunamadı.' });
     }
     const row = rs.rows[0];
-    if (row.durum === 'aktarildi') {
-      return res.status(400).json({ success: false, message: 'Bu evrak zaten sisteme aktarılmış.' });
+    if (row.durum === 'aktarildi' || row.durum === 'aktariliyor') {
+      return res.status(400).json({ success: false, message: 'Bu evrak zaten sisteme aktarılmış veya aktarılıyor.' });
     }
     const faturaId = await transferSingleEvrak(row, req.user.companyId);
+    if (!faturaId) {
+      return res.status(409).json({ success: false, message: 'Evrak başka bir işlem tarafından aktarılıyor.' });
+    }
     res.json({ success: true, faturaId });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -300,9 +332,9 @@ export async function bulkApproveEvrak(req, res) {
         sql: 'SELECT * FROM evrak_havuzu WHERE id = ? AND company_id = ?',
         args: [id, req.user.companyId]
       });
-      if (rs.rows?.[0] && rs.rows[0].durum !== 'aktarildi') {
-        await transferSingleEvrak(rs.rows[0], req.user.companyId);
-        count++;
+      if (rs.rows?.[0] && rs.rows[0].durum !== 'aktarildi' && rs.rows[0].durum !== 'aktariliyor') {
+        const fid = await transferSingleEvrak(rs.rows[0], req.user.companyId);
+        if (fid) count++;
       }
     }
     res.json({ success: true, count });

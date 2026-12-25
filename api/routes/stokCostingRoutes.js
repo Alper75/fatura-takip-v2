@@ -1,17 +1,20 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
-import { authMiddleware } from '../auth.js';
+import { authMiddleware, permissionMiddleware, adminMiddleware } from '../auth.js';
 import { stockCostingService, round2 } from '../services/stockCostingService.js';
 import { stockSyncService } from '../services/stockSyncService.js';
 import { n } from '../utils/shared.js';
 
 const router = express.Router();
 
+const stokAuth = [authMiddleware, permissionMiddleware('stokYonetimi')];
+const stokAdminAuth = [authMiddleware, permissionMiddleware('stokYonetimi'), adminMiddleware];
+
 // ============================================================
 // 1. AÇIK / TÜM ALIŞ PARTİLERİ (LOTLAR) LİSTESİ
 // ============================================================
-router.get('/api/stok/partiler/:urunId', authMiddleware, async (req, res) => {
+router.get('/api/stok/partiler/:urunId', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { depoId, onlyOpen } = req.query;
@@ -26,7 +29,7 @@ router.get('/api/stok/partiler/:urunId', authMiddleware, async (req, res) => {
 });
 
 // Faturaya bağlı aktif stok hareketlerini (kalem_ref ve maliyet bilgileriyle) getir
-router.get('/api/stok/fatura-hareketleri/:faturaId', authMiddleware, async (req, res) => {
+router.get('/api/stok/fatura-hareketleri/:faturaId', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT sh.id, sh.kalem_ref as kalemRef, sh.urun_id as urunId, sh.depo_id as depoId,
@@ -48,7 +51,7 @@ router.get('/api/stok/fatura-hareketleri/:faturaId', authMiddleware, async (req,
 // ============================================================
 // 2. PARTİ TAHSİS DETAYLARI (Fatura / Çıkış Hareketi / Giriş Partisi Bazında)
 // ============================================================
-router.get('/api/stok/tahsisler', authMiddleware, async (req, res) => {
+router.get('/api/stok/tahsisler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { faturaId, cikisHareketId, girisHareketId } = req.query;
@@ -97,7 +100,7 @@ router.get('/api/stok/tahsisler', authMiddleware, async (req, res) => {
 // ============================================================
 // 3. MANUEL PARTİ / MALİYET SEÇİMİ VEYA OTOMATİK FIFO'YA DÖNÜŞ
 // ============================================================
-router.post('/api/stok/tahsisler/manuel', authMiddleware, async (req, res) => {
+router.post('/api/stok/tahsisler/manuel', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const {
@@ -133,7 +136,7 @@ router.post('/api/stok/tahsisler/manuel', authMiddleware, async (req, res) => {
 // ============================================================
 // 4. ÜRÜN BAZLI FIFO YENİDEN HESAPLAMA (Tüm şirketi sıfırlamak yasak; ürün bazlı çalışır)
 // ============================================================
-router.post('/api/stok/fifo/yeniden-hesapla', authMiddleware, async (req, res) => {
+router.post('/api/stok/fifo/yeniden-hesapla', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { urunId, fromDate, forceClosedPeriod } = req.body || {};
@@ -154,7 +157,7 @@ router.post('/api/stok/fifo/yeniden-hesapla', authMiddleware, async (req, res) =
 // ============================================================
 // 5. GEÇMİŞ VERİLERİN FIFO GEÇİŞİ (Varsayılan Dry-Run; Gerçek geçiş açık onay ister)
 // ============================================================
-router.post('/api/stok/fifo/gecmis-tasima', authMiddleware, async (req, res) => {
+router.post('/api/stok/fifo/gecmis-tasima', ...stokAdminAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { dryRun = true, confirm = false } = req.body || {};
@@ -174,7 +177,7 @@ router.post('/api/stok/fifo/gecmis-tasima', authMiddleware, async (req, res) => 
 // ============================================================
 // 6. MÜKERRER ÜRÜN TESPİTİ VE BİRLEŞTİRME
 // ============================================================
-router.get('/api/stok/mukerrer-urunler', authMiddleware, async (req, res) => {
+router.get('/api/stok/mukerrer-urunler', ...stokAuth, async (req, res) => {
   try {
     const groups = await stockCostingService.findDuplicateProducts(req.user.companyId);
     res.json({ success: true, data: groups });
@@ -183,7 +186,7 @@ router.get('/api/stok/mukerrer-urunler', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/stok/mukerrer-urunler/birlestir', authMiddleware, async (req, res) => {
+router.post('/api/stok/mukerrer-urunler/birlestir', ...stokAdminAuth, async (req, res) => {
   try {
     const { targetUrunId, sourceUrunIds } = req.body || {};
     const result = await stockCostingService.mergeDuplicateProducts(req.user.companyId, {
@@ -200,7 +203,7 @@ router.post('/api/stok/mukerrer-urunler/birlestir', authMiddleware, async (req, 
 // ============================================================
 // 7. HİZMET MALİYETLERİ VE EK MALİYETLER (Mükerrer bağlama korumalı)
 // ============================================================
-router.get('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
+router.get('/api/stok/ek-maliyetler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { faturaId, hedefTipi } = req.query;
@@ -222,13 +225,31 @@ router.get('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
+router.post('/api/stok/ek-maliyetler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const b = req.body || {};
     const tutar = round2(Number(b.tutar) || 0);
     if (!b.faturaId || tutar <= 0) {
       return res.status(400).json({ success: false, message: 'Geçerli fatura/hedef ve pozitif tutar zorunludur.' });
+    }
+
+    const hedefTipi = b.hedefTipi || 'SATIS_FATURA';
+    const costDate = n(b.tarih) || new Date().toISOString().slice(0, 10);
+
+    // Dönem kilidi kontrolü (ALIS_PARTI için hem maliyet tarihi hem bağlı hareket tarihleri)
+    await stockCostingService.assertPeriodOpen(companyId, costDate);
+    let affectedMovs = [];
+    if (hedefTipi === 'ALIS_PARTI') {
+      const movRs = await client.execute({
+        sql: `SELECT DISTINCT urun_id, tarih FROM stok_hareketler
+              WHERE company_id = ? AND (id = ? OR bagli_fatura_id = ?) AND (iptal IS NULL OR iptal = 0)`,
+        args: [companyId, b.faturaId, b.faturaId]
+      });
+      affectedMovs = movRs.rows;
+      for (const r of affectedMovs) {
+        if (r.tarih) await stockCostingService.assertPeriodOpen(companyId, r.tarih);
+      }
     }
 
     // Aynı alış/taşeron faturası aynı hedefe ikinci kez bağlanamaz (çift maliyet engeli)
@@ -247,7 +268,6 @@ router.post('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
     }
 
     const id = b.id || uuidv4();
-    const hedefTipi = b.hedefTipi || 'SATIS_FATURA';
     await client.execute({
       sql: `INSERT INTO satis_maliyet_kalemleri (
               id, company_id, hedef_tipi, fatura_id, kalem_ref, urun_id,
@@ -263,7 +283,7 @@ router.post('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
         b.maliyetTuru || 'HIZMET_MALIYETI',
         b.dagitimYontemi || 'DOGRUDAN',
         tutar,
-        n(b.tarih) || new Date().toISOString().slice(0, 10),
+        costDate,
         n(b.aciklama),
         n(b.bagliAlisFaturaId),
         b.belgeli === false ? 0 : 1,
@@ -272,23 +292,19 @@ router.post('/api/stok/ek-maliyetler', authMiddleware, async (req, res) => {
 
     // Alış partisine doğrudan maliyet (nakliye vb.) eklendiyse ilgili ürünlerin FIFO birim maliyetini güncelle
     if (hedefTipi === 'ALIS_PARTI') {
-      const movRs = await client.execute({
-        sql: `SELECT DISTINCT urun_id FROM stok_hareketler
-              WHERE company_id = ? AND (id = ? OR bagli_fatura_id = ?) AND (iptal IS NULL OR iptal = 0)`,
-        args: [companyId, b.faturaId, b.faturaId]
-      });
-      for (const r of movRs.rows) {
-        await stockCostingService.recalculateProductFifo(companyId, r.urun_id);
+      const uniqueUrunIds = [...new Set(affectedMovs.map((r) => r.urun_id).filter(Boolean))];
+      for (const urunId of uniqueUrunIds) {
+        await stockCostingService.recalculateProductFifo(companyId, urunId);
       }
     }
 
     res.json({ success: true, id });
   } catch (e) {
-    res.status(500).json({ success: false, message: e.message });
+    res.status(e.message?.includes('dönem kilidi') ? 400 : 500).json({ success: false, message: e.message });
   }
 });
 
-router.delete('/api/stok/ek-maliyetler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/stok/ek-maliyetler/:id', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const exRs = await client.execute({
@@ -298,32 +314,42 @@ router.delete('/api/stok/ek-maliyetler/:id', authMiddleware, async (req, res) =>
     const ex = exRs.rows[0];
     if (!ex) return res.status(404).json({ success: false, message: 'Maliyet kaydı bulunamadı.' });
 
+    if (ex.tarih) await stockCostingService.assertPeriodOpen(companyId, ex.tarih);
+    let affectedMovs = [];
+    if (ex.hedef_tipi === 'ALIS_PARTI') {
+      const movRs = await client.execute({
+        sql: `SELECT DISTINCT urun_id, tarih FROM stok_hareketler
+              WHERE company_id = ? AND (id = ? OR bagli_fatura_id = ?) AND (iptal IS NULL OR iptal = 0)`,
+        args: [companyId, ex.fatura_id, ex.fatura_id]
+      });
+      affectedMovs = movRs.rows;
+      for (const r of affectedMovs) {
+        if (r.tarih) await stockCostingService.assertPeriodOpen(companyId, r.tarih);
+      }
+    }
+
     await client.execute({
       sql: 'DELETE FROM satis_maliyet_kalemleri WHERE id = ? AND company_id = ?',
       args: [req.params.id, companyId]
     });
 
     if (ex.hedef_tipi === 'ALIS_PARTI') {
-      const movRs = await client.execute({
-        sql: `SELECT DISTINCT urun_id FROM stok_hareketler
-              WHERE company_id = ? AND (id = ? OR bagli_fatura_id = ?) AND (iptal IS NULL OR iptal = 0)`,
-        args: [companyId, ex.fatura_id, ex.fatura_id]
-      });
-      for (const r of movRs.rows) {
-        await stockCostingService.recalculateProductFifo(companyId, r.urun_id);
+      const uniqueUrunIds = [...new Set(affectedMovs.map((r) => r.urun_id).filter(Boolean))];
+      for (const urunId of uniqueUrunIds) {
+        await stockCostingService.recalculateProductFifo(companyId, urunId);
       }
     }
 
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ success: false, message: e.message });
+    res.status(e.message?.includes('dönem kilidi') ? 400 : 500).json({ success: false, message: e.message });
   }
 });
 
 // ============================================================
 // 8. KAPANMIŞ DÖNEM KİLİTLERİ
 // ============================================================
-router.get('/api/stok/donem-kilitleri', authMiddleware, async (req, res) => {
+router.get('/api/stok/donem-kilitleri', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM stok_donem_kilitleri WHERE company_id = ? ORDER BY bitis_tarihi DESC',
@@ -335,7 +361,7 @@ router.get('/api/stok/donem-kilitleri', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/stok/donem-kilitleri', authMiddleware, async (req, res) => {
+router.post('/api/stok/donem-kilitleri', ...stokAdminAuth, async (req, res) => {
   try {
     const { bitisTarihi, aciklama } = req.body || {};
     if (!bitisTarihi) {
@@ -353,7 +379,7 @@ router.post('/api/stok/donem-kilitleri', authMiddleware, async (req, res) => {
   }
 });
 
-router.delete('/api/stok/donem-kilitleri/:id', authMiddleware, async (req, res) => {
+router.delete('/api/stok/donem-kilitleri/:id', ...stokAdminAuth, async (req, res) => {
   try {
     await client.execute({
       sql: 'UPDATE stok_donem_kilitleri SET aktif = 0 WHERE id = ? AND company_id = ?',
@@ -368,7 +394,7 @@ router.delete('/api/stok/donem-kilitleri/:id', authMiddleware, async (req, res) 
 // ============================================================
 // 9. OPERASYONEL FATURASIZ İŞLEMLER (KDV, Luca ve GİB'den tamamen izole!)
 // ============================================================
-router.get('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
+router.get('/api/faturasiz-islemler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const [islemRs, kalemRs, movRs, ekMaliyetRs] = await Promise.all([
@@ -470,7 +496,7 @@ router.get('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
+router.post('/api/faturasiz-islemler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const b = req.body || {};
@@ -558,7 +584,7 @@ router.post('/api/faturasiz-islemler', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) => {
+router.put('/api/faturasiz-islemler/:id', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const id = req.params.id;
@@ -574,6 +600,8 @@ router.put('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) => {
     const tarih = b.tarih || ex.tarih;
     const kalemler = Array.isArray(b.kalemler) ? b.kalemler : [];
 
+    // Hem eski hem yeni tarih için dönem kilidi kontrolü
+    await stockCostingService.assertPeriodOpen(companyId, ex.tarih);
     await stockCostingService.assertPeriodOpen(companyId, tarih);
 
     const toplamTutar = round2(
@@ -655,9 +683,17 @@ router.put('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) => {
   }
 });
 
-router.delete('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/faturasiz-islemler/:id', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
+    const exRs = await client.execute({
+      sql: 'SELECT id, tarih FROM faturasiz_islemler WHERE id = ? AND company_id = ? AND (iptal IS NULL OR iptal = 0) LIMIT 1',
+      args: [req.params.id, companyId]
+    });
+    const ex = exRs.rows[0];
+    if (!ex) return res.status(404).json({ success: false, message: 'Faturasız işlem bulunamadı.' });
+
+    await stockCostingService.assertPeriodOpen(companyId, ex.tarih);
     await stockSyncService.removeInvoiceStockMovements(companyId, req.params.id);
     await client.execute({
       sql: 'UPDATE faturasiz_islemler SET iptal = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ?',
@@ -672,8 +708,20 @@ router.delete('/api/faturasiz-islemler/:id', authMiddleware, async (req, res) =>
 // ============================================================
 // 10. KÂRLILIK, FIFO PARTİ İZLENEBİLİRLİK VE FIFO STOK DEĞERLEME RAPORLARI
 // ============================================================
+function normalizeReportDate(d) {
+  if (!d) return null;
+  const s = String(d).trim();
+  const tr = s.match(/^(\d{2})[./-](\d{2})[./-](\d{4})/);
+  if (tr) return `${tr[3]}-${tr[2]}-${tr[1]}`;
+  const iso = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return null;
+}
+
 function getPeriodKey(dateStr, donemTipi) {
-  const d = String(dateStr || '').slice(0, 10);
+  const d = normalizeReportDate(dateStr) || String(dateStr || '').slice(0, 10);
   if (!d || d.length < 10) return 'Belirsiz';
   if (donemTipi === 'GUNLUK') return d;
   if (donemTipi === 'YILLIK') return d.slice(0, 4);
@@ -689,7 +737,7 @@ function getPeriodKey(dateStr, donemTipi) {
   return d.slice(0, 7); // AYLIK (YYYY-MM)
 }
 
-router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
+router.get('/api/stok/rapor/karlilik', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const {
@@ -701,6 +749,9 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
       urunId,
     } = req.query;
 
+    const normStart = normalizeReportDate(startDate);
+    const normEnd = normalizeReportDate(endDate);
+
     const includeFaturali = kapsam === 'FATURALI' || kapsam === 'BIRLIKTE';
     const includeFaturasiz = kapsam === 'FATURASIZ' || kapsam === 'BIRLIKTE';
 
@@ -710,10 +761,8 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
             sql: `SELECT id, fatura_no, fatura_tarihi, ad, soyad, tc_vkn, matrah, fatura_tipi
                   FROM satis_faturalari
                   WHERE company_id = ?
-                    ${startDate ? 'AND fatura_tarihi >= ?' : ''}
-                    ${endDate ? 'AND fatura_tarihi <= ?' : ''}
                   ORDER BY fatura_tarihi DESC`,
-            args: [companyId, ...(startDate ? [startDate] : []), ...(endDate ? [endDate] : [])],
+            args: [companyId],
           })
         : Promise.resolve({ rows: [] }),
       includeFaturasiz
@@ -721,10 +770,8 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
             sql: `SELECT id, islem_no, tarih, taraf_adi, toplam_tutar
                   FROM faturasiz_islemler
                   WHERE company_id = ? AND islem_tipi = 'SATIS' AND (iptal IS NULL OR iptal = 0)
-                    ${startDate ? 'AND tarih >= ?' : ''}
-                    ${endDate ? 'AND tarih <= ?' : ''}
                   ORDER BY tarih DESC`,
-            args: [companyId, ...(startDate ? [startDate] : []), ...(endDate ? [endDate] : [])],
+            args: [companyId],
           })
         : Promise.resolve({ rows: [] }),
       client.execute({
@@ -765,6 +812,7 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
         kaynakTipi: 'FATURALI',
         belgeNo: r.fatura_no || '-',
         tarih: r.fatura_tarihi,
+        normTarih: normalizeReportDate(r.fatura_tarihi),
         musteriAdi: `${r.ad || ''} ${r.soyad || ''}`.trim() || r.tc_vkn || 'Müşteri',
         tcVkn: r.tc_vkn || '',
         faturaTipi: r.fatura_tipi || 'SATIS',
@@ -775,12 +823,17 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
         kaynakTipi: 'FATURASIZ',
         belgeNo: r.islem_no || '-',
         tarih: r.tarih,
+        normTarih: normalizeReportDate(r.tarih),
         musteriAdi: r.taraf_adi || 'Operasyonel Müşteri',
         tcVkn: '',
         faturaTipi: 'SATIS',
         docNetSatis: round2(Number(r.toplam_tutar) || 0),
       })),
-    ];
+    ].filter((doc) => {
+      if (normStart && (!doc.normTarih || doc.normTarih < normStart)) return false;
+      if (normEnd && (!doc.normTarih || doc.normTarih > normEnd)) return false;
+      return true;
+    });
 
     const periodMap = new Map();
     const productMap = new Map();
@@ -997,7 +1050,7 @@ router.get('/api/stok/rapor/karlilik', authMiddleware, async (req, res) => {
   }
 });
 
-router.get('/api/stok/rapor/fifo-partiler', authMiddleware, async (req, res) => {
+router.get('/api/stok/rapor/fifo-partiler', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { urunId, depoId, durum = 'TUMU', kaynak = 'TUMU' } = req.query;
@@ -1134,7 +1187,7 @@ router.get('/api/stok/rapor/fifo-partiler', authMiddleware, async (req, res) => 
   }
 });
 
-router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) => {
+router.get('/api/stok/rapor/fifo-degerleme', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { depoId } = req.query;
@@ -1284,7 +1337,7 @@ router.get('/api/stok/rapor/fifo-degerleme', authMiddleware, async (req, res) =>
 // ============================================================
 // 11. GEÇMİŞ OTOMATİK SATIŞ FATURALARININ STOK & FIFO BAĞLANTISINI TAMAMLAMA
 // ============================================================
-router.post('/api/stok/otomatik-satis-eslestir', authMiddleware, async (req, res) => {
+router.post('/api/stok/otomatik-satis-eslestir', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { faturaId } = req.body || {};

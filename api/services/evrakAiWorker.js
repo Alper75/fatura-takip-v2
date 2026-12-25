@@ -74,11 +74,11 @@ async function callAiForFile(settings, base64Data, mimeType, lucaLeafAccounts = 
 
   const lucaHint = lucaLeafAccounts.length > 0
     ? `\n\nŞirketin Luca Alt Hesap Planı (uygunsa "muhasebeKodu" alanına bu listeden en spesifik ALT hesabı yaz):\n` +
-      lucaLeafAccounts
-        .filter((a) => /^(15|73|74|76|77|78|25|60)/.test(String(a.kod || '').trim()))
-        .slice(0, 100)
-        .map((a) => `${a.kod}: ${a.ad}`)
-        .join('\n')
+    lucaLeafAccounts
+      .filter((a) => /^(15|73|74|76|77|78|25|60)/.test(String(a.kod || '').trim()))
+      .slice(0, 100)
+      .map((a) => `${a.kod}: ${a.ad}`)
+      .join('\n')
     : '';
   const fullPrompt = AI_INVOICE_PROMPT + lucaHint;
 
@@ -356,7 +356,7 @@ export async function processNextEvrakQueue() {
     // 5 dakikadan uzun süredir 'isleniyor' durumunda asılı kalmış işleri kurtar
     await client.execute(
       "UPDATE evrak_havuzu SET durum = 'bekliyor', locked_at = NULL WHERE durum = 'isleniyor' AND (locked_at IS NULL OR locked_at < datetime('now', '-5 minutes'))"
-    ).catch(() => {});
+    ).catch((err) => console.warn('[EvrakAiWorker] Asılı iş kurtarma uyarısı:', err.message));
 
     while (true) {
       const nextRs = await client.execute(
@@ -385,7 +385,7 @@ export async function processNextEvrakQueue() {
 
         let lucaKdv = {};
         if (settings.luca_kdv_ayarlari) {
-          try { lucaKdv = JSON.parse(settings.luca_kdv_ayarlari); } catch {}
+          try { lucaKdv = JSON.parse(settings.luca_kdv_ayarlari); } catch { }
         }
 
         const lucaRs = await client.execute({
@@ -410,7 +410,10 @@ export async function processNextEvrakQueue() {
         const rulesRs = await client.execute({
           sql: 'SELECT anahtar_kelime, muhasebe_kodu FROM yapay_zeka_kurallari WHERE company_id = ?',
           args: [row.company_id]
-        }).catch(() => ({ rows: [] }));
+        }).catch((err) => {
+          console.warn('[EvrakAiWorker] Yapay zeka kuralları okunamadı:', err.message);
+          return { rows: [] };
+        });
         for (const r of rulesRs.rows || []) {
           if (r.anahtar_kelime && textForMatch.includes(String(r.anahtar_kelime).toLowerCase())) {
             guessedCode = r.muhasebe_kodu;
@@ -422,8 +425,8 @@ export async function processNextEvrakQueue() {
         if (!guessedCode && aiData.cariVkn) {
           const pastRs = await client.execute({
             sql: row.yon === 'ALIS'
-              ? "SELECT muhasebe_kodu FROM alis_faturalari WHERE company_id = ? AND tedarikci_vkn = ? AND muhasebe_kodu IS NOT NULL AND muhasebe_kodu != '' ORDER BY id DESC LIMIT 1"
-              : "SELECT muhasebe_kodu FROM satis_faturalari WHERE company_id = ? AND tc_vkn = ? AND muhasebe_kodu IS NOT NULL AND muhasebe_kodu != '' ORDER BY id DESC LIMIT 1",
+              ? "SELECT muhasebe_kodu FROM alis_faturalari WHERE company_id = ? AND tedarikci_vkn = ? AND muhasebe_kodu IS NOT NULL AND muhasebe_kodu != '' ORDER BY olusturma_tarihi DESC LIMIT 1"
+              : "SELECT muhasebe_kodu FROM satis_faturalari WHERE company_id = ? AND tc_vkn = ? AND muhasebe_kodu IS NOT NULL AND muhasebe_kodu != '' ORDER BY olusturma_tarihi DESC LIMIT 1",
             args: [row.company_id, String(aiData.cariVkn).trim()]
           });
           if (pastRs.rows?.[0]?.muhasebe_kodu) guessedCode = pastRs.rows[0].muhasebe_kodu;
@@ -543,16 +546,24 @@ export async function processNextEvrakQueue() {
 
 export function triggerEvrakWorker() {
   setTimeout(() => {
-    processNextEvrakQueue().catch(() => {});
+    processNextEvrakQueue().catch((err) => console.warn('[EvrakAiWorker] Tetikleme hatası:', err.message));
   }, 150);
 }
 
 export function startEvrakWorker() {
   if (workerTimer) return;
   // Yarım kalmış 'isleniyor' kayıtlarını 'bekliyor' yap
-  client.execute("UPDATE evrak_havuzu SET durum = 'bekliyor' WHERE durum = 'isleniyor'").catch(() => {});
+  client.execute("UPDATE evrak_havuzu SET durum = 'bekliyor' WHERE durum = 'isleniyor'")
+    .catch((err) => console.warn('[EvrakAiWorker] Başlangıç kurtarma uyarısı:', err.message));
   workerTimer = setInterval(() => {
-    processNextEvrakQueue().catch(() => {});
+    processNextEvrakQueue().catch((err) => console.warn('[EvrakAiWorker] Periyodik kuyruk hatası:', err.message));
   }, 15000);
   triggerEvrakWorker();
+}
+
+export function stopEvrakWorker() {
+  if (workerTimer) {
+    clearInterval(workerTimer);
+    workerTimer = null;
+  }
 }

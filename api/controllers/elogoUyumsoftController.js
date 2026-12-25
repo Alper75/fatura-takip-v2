@@ -1,6 +1,6 @@
 import axios from 'axios';
-import jwt from 'jsonwebtoken';
 import AdmZip from 'adm-zip';
+import { verifyToken } from '../auth.js';
 import { XMLParser } from 'fast-xml-parser';
 import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
@@ -672,7 +672,8 @@ export async function getElogoFaturaPdf(req, res) {
     // Auth check via query token
     const token = req.query.token;
     if (!token) return res.status(401).send('Yetkisiz');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'personnel_module_secret_88');
+    const decoded = verifyToken(token);
+    if (!decoded) return res.status(401).send('Geçersiz veya süresi dolmuş token');
 
     // Ayarları getir
     const settingsRes = await client.execute({
@@ -723,7 +724,8 @@ export async function getUyumsoftEsmmPdf(req, res) {
 
     const token = req.query.token;
     if (!token) return res.status(401).send('Yetkisiz');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'personnel_module_secret_88');
+    const decoded = verifyToken(token);
+    if (!decoded) return res.status(401).send('Geçersiz veya süresi dolmuş token');
 
     const keys = ['uyumsoft_username', 'uyumsoft_password', 'uyumsoft_is_test'];
     const placeholders = keys.map(() => '?').join(',');
@@ -865,7 +867,8 @@ export async function getUyumsoftFaturaPdf(req, res) {
     // Auth check via query token
     const token = req.query.token;
     if (!token) return res.status(401).send('Yetkisiz');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'personnel_module_secret_88');
+    const decoded = verifyToken(token);
+    if (!decoded) return res.status(401).send('Geçersiz veya süresi dolmuş token');
 
     // Ayarları getir
     const settingsRes = await client.execute({
@@ -910,7 +913,10 @@ export async function getUyumsoftFaturaPdf(req, res) {
 }
 
 export async function cronSyncElogo(req, res) {
-  if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET) {
+    return res.status(503).json({ success: false, message: 'CRON_SECRET ortam değişkeni tanımlı değil.' });
+  }
+  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 

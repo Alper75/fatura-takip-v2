@@ -5,14 +5,23 @@ import fs from 'fs';
 import nodemailer from 'nodemailer';
 import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
-import { authMiddleware, permissionMiddleware } from '../auth.js';
+import { authMiddleware, adminMiddleware, permissionMiddleware } from '../auth.js';
 import { telegramBotService } from '../services/telegramBot.js';
 import { evrenClient } from '../services/evrenClient.js';
 import { upload, uploadsDir, n } from '../utils/shared.js';
 
 const router = express.Router();
 
-router.get('/api/telegram/status', authMiddleware, async (req, res) => {
+const requireCompanyId = (req, res, next) => {
+  if (!req.user || !req.user.companyId) {
+    return res.status(403).json({ success: false, message: 'Şirket bilgisi eksik.' });
+  }
+  next();
+};
+
+const SENSITIVE_SETTING_KEY_RE = /(api_key|secret|password|_pass$|_token$)/i;
+
+router.get('/api/telegram/status', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const status = telegramBotService.getStatus();
     const isOwnBot = Number(telegramBotService.companyId) === Number(req.user.companyId);
@@ -30,7 +39,7 @@ router.get('/api/telegram/status', authMiddleware, async (req, res) => {
   }
 });
 
-router.get('/api/telegram/settings', authMiddleware, async (req, res) => {
+router.get('/api/telegram/settings', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const keys = ['telegram_bot_token', 'telegram_bot_enabled', 'telegram_allowed_chat_ids', 'telegram_target_mode'];
     const placeholders = keys.map(() => '?').join(',');
@@ -51,7 +60,7 @@ router.get('/api/telegram/settings', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/telegram/settings', authMiddleware, async (req, res) => {
+router.post('/api/telegram/settings', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { token, enabled, allowedChatIds, targetMode } = req.body;
     const settings = {
@@ -87,7 +96,7 @@ router.post('/api/telegram/settings', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/telegram/test', authMiddleware, async (req, res) => {
+router.post('/api/telegram/test', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { token } = req.body;
     if (!token) return res.status(400).json({ success: false, message: 'Token gereklidir.' });
@@ -98,7 +107,7 @@ router.post('/api/telegram/test', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/telegram/toggle', authMiddleware, async (req, res) => {
+router.post('/api/telegram/toggle', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { action } = req.body; // 'start' | 'stop'
     if (action === 'stop') {
@@ -157,9 +166,12 @@ router.get('/api/luca/hesap-plani', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/luca/hesap-plani/sync', authMiddleware, async (req, res) => {
+router.post('/api/luca/hesap-plani/sync', authMiddleware, permissionMiddleware('muhasebeLuca'), async (req, res) => {
   const { accounts } = req.body; // [{kod, ad, tur}, ...]
   if (!accounts || !Array.isArray(accounts)) return res.status(400).json({ success: false, message: 'Geçersiz veri formatı.' });
+  if (accounts.length === 0) {
+    return res.status(400).json({ success: false, message: 'Boş hesap planı senkronize edilemez.' });
+  }
 
   try {
     // Mükerrer kayıtları temizle
@@ -173,6 +185,9 @@ router.post('/api/luca/hesap-plani/sync', authMiddleware, async (req, res) => {
     });
 
     const uniqueAccounts = Array.from(uniqueMap.values());
+    if (uniqueAccounts.length === 0) {
+      return res.status(400).json({ success: false, message: 'Geçerli hesap kodu/adı içeren satır bulunamadı; mevcut hesap planı korunuyor.' });
+    }
 
     // Önce eski kayıtları sil, sonra yenilerini ekle (Tam Senkronizasyon)
     const statements = [
@@ -198,6 +213,11 @@ router.post('/api/luca/hesap-plani/sync', authMiddleware, async (req, res) => {
 // --- GENEL AYARLAR (Şirket Bazlı İzole) ---
 router.get('/api/settings/:key', authMiddleware, async (req, res, next) => {
   if (req.params.key === 'smtp') return next(); // Skip 'smtp' to hit the specific route below if needed
+  const isSensitive = SENSITIVE_SETTING_KEY_RE.test(String(req.params.key || ''));
+  const isAdmin = req.user.role === 'admin' || req.user.role === 'super_admin';
+  if (isSensitive && !isAdmin) {
+    return res.status(403).json({ success: false, message: 'Bu ayar anahtarını görüntüleme yetkiniz yok.' });
+  }
   try {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -679,7 +699,7 @@ Temel Muhasebe İlkelerin ve Davranış Kuralların:
   }
 });
 
-router.post('/api/settings/:key', authMiddleware, async (req, res, next) => {
+router.post('/api/settings/:key', authMiddleware, adminMiddleware, async (req, res, next) => {
   if (req.params.key === 'smtp') return next();
   try {
     const val = req.body.value !== undefined && req.body.value !== null ? String(req.body.value) : '';
@@ -722,11 +742,11 @@ router.post('/api/settings/smtp', authMiddleware, async (req, res) => {
 });
 
 
-router.get('/api/company/folders', authMiddleware, async (req, res) => {
+router.get('/api/company/folders', authMiddleware, requireCompanyId, async (req, res) => {
   const { parentId } = req.query;
   try {
     let sql = 'SELECT * FROM company_folders WHERE company_id = ?';
-    let args = [req.user.companyId || 1];
+    let args = [req.user.companyId];
 
     if (parentId && parentId !== 'null' && parentId !== 'undefined') {
       sql += ' AND parent_id = ?';
@@ -744,14 +764,14 @@ router.get('/api/company/folders', authMiddleware, async (req, res) => {
 });
 
 // Create Folder
-router.post('/api/company/folders', authMiddleware, async (req, res) => {
+router.post('/api/company/folders', authMiddleware, requireCompanyId, async (req, res) => {
   const { name, parentId } = req.body;
   if (!name) return res.status(400).json({ success: false, message: 'Klasör adı zorunludur' });
 
   try {
     const rs = await client.execute({
       sql: 'INSERT INTO company_folders (company_id, parent_id, name) VALUES (?, ?, ?)',
-      args: [req.user.companyId || 1, parentId || null, name || 'Adsız Klasör']
+      args: [req.user.companyId, parentId || null, name || 'Adsız Klasör']
     });
     res.json({ success: true, id: rs.lastInsertRowid.toString() });
   } catch (e) {
@@ -760,11 +780,11 @@ router.post('/api/company/folders', authMiddleware, async (req, res) => {
 });
 
 // Delete Folder
-router.delete('/api/company/folders/:id', authMiddleware, async (req, res) => {
+router.delete('/api/company/folders/:id', authMiddleware, requireCompanyId, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM company_folders WHERE id = ? AND company_id = ?',
-      args: [req.params.id || null, req.user.companyId || 1]
+      args: [req.params.id || null, req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) {
@@ -773,11 +793,11 @@ router.delete('/api/company/folders/:id', authMiddleware, async (req, res) => {
 });
 
 // Get Files
-router.get('/api/company/files', authMiddleware, async (req, res) => {
+router.get('/api/company/files', authMiddleware, requireCompanyId, async (req, res) => {
   const { folderId } = req.query;
   try {
     let sql = 'SELECT id, company_id, folder_id, name, size, type, created_at FROM company_files WHERE company_id = ?';
-    let args = [req.user.companyId || 1];
+    let args = [req.user.companyId];
 
     if (folderId && folderId !== 'null' && folderId !== 'undefined') {
       sql += ' AND folder_id = ?';
@@ -795,14 +815,14 @@ router.get('/api/company/files', authMiddleware, async (req, res) => {
 });
 
 // Create File (Base64)
-router.post('/api/company/files', authMiddleware, async (req, res) => {
+router.post('/api/company/files', authMiddleware, requireCompanyId, async (req, res) => {
   const { name, size, type, file_data, folderId } = req.body;
   if (!name || !file_data) return res.status(400).json({ success: false, message: 'Dosya adı ve içeriği zorunludur' });
 
   try {
     const rs = await client.execute({
       sql: 'INSERT INTO company_files (company_id, folder_id, name, size, type, file_data) VALUES (?, ?, ?, ?, ?, ?)',
-      args: [req.user.companyId || 1, folderId || null, name || 'Adsız Dosya', size || 0, type || 'application/octet-stream', file_data]
+      args: [req.user.companyId, folderId || null, name || 'Adsız Dosya', size || 0, type || 'application/octet-stream', file_data]
     });
     res.json({ success: true, id: rs.lastInsertRowid.toString() });
   } catch (e) {
@@ -811,11 +831,11 @@ router.post('/api/company/files', authMiddleware, async (req, res) => {
 });
 
 // Delete File
-router.delete('/api/company/files/:id', authMiddleware, async (req, res) => {
+router.delete('/api/company/files/:id', authMiddleware, requireCompanyId, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM company_files WHERE id = ? AND company_id = ?',
-      args: [req.params.id || null, req.user.companyId || 1]
+      args: [req.params.id || null, req.user.companyId]
     });
     res.json({ success: true });
   } catch (e) {
@@ -824,11 +844,11 @@ router.delete('/api/company/files/:id', authMiddleware, async (req, res) => {
 });
 
 // Download File (Get Base64)
-router.get('/api/company/files/download/:id', authMiddleware, async (req, res) => {
+router.get('/api/company/files/download/:id', authMiddleware, requireCompanyId, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT file_data, name, type FROM company_files WHERE id = ? AND company_id = ?',
-      args: [req.params.id || null, req.user.companyId || 1]
+      args: [req.params.id || null, req.user.companyId]
     });
 
     if (rs.rows.length === 0) return res.status(404).json({ success: false, message: 'Dosya bulunamadı' });
@@ -993,7 +1013,7 @@ ${faturalarText}
     const geminiRes = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${safeModelName}:generateContent?key=${apiKey.trim()}`, {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.3 }
-    });
+    }, { timeout: 60000 });
 
     const aiText = geminiRes.data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
     const jsonMatch = aiText.match(/\[[\s\S]*\]/);

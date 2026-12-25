@@ -74,6 +74,7 @@ export function KurFarkiHesapModal({
       dovizTutar: number;
       faturaKuru: number;
       odemeKuru: number;
+      kdvOrani: number;
       cariKod: string;
     }> = [];
 
@@ -108,6 +109,7 @@ export function KurFarkiHesapModal({
         dovizTutar: calcDoviz,
         faturaKuru: fKuru,
         odemeKuru: oKuru,
+        kdvOrani: Number.isFinite(Number(sf.kdvOrani)) ? Number(sf.kdvOrani) : 20,
         cariKod: defaultCariKod,
       });
     }
@@ -143,6 +145,7 @@ export function KurFarkiHesapModal({
         dovizTutar: calcDoviz,
         faturaKuru: fKuru,
         odemeKuru: oKuru,
+        kdvOrani: Number.isFinite(Number(af.kdvOrani)) ? Number(af.kdvOrani) : 20,
         cariKod: defaultCariKod,
       });
     }
@@ -178,8 +181,11 @@ export function KurFarkiHesapModal({
     const todayStr = new Date().toLocaleDateString('tr-TR');
 
     selected.forEach((r) => {
-      const matrah = includeKdv ? Math.round((r.absDiff / 1.2) * 100) / 100 : r.absDiff;
-      const kdv = includeKdv ? Math.round((r.absDiff - matrah) * 100) / 100 : 0;
+      const kdvOran = Number.isFinite(r.kdvOrani) && r.kdvOrani >= 0 ? r.kdvOrani : 20;
+      const applyKdv = includeKdv && kdvOran > 0;
+      const matrah = applyKdv ? Math.round((r.absDiff / (1 + kdvOran / 100)) * 100) / 100 : r.absDiff;
+      const kdv = applyKdv ? Math.round((r.absDiff - matrah) * 100) / 100 : 0;
+      const kdvSuffix = String(kdvOran).padStart(2, '0');
       const aciklama = `${r.faturaNo} (${r.dovizTutar} ${r.paraBirimi}) Kur Farkı (${r.faturaKuru} -> ${r.odemeKuru}) - ${r.unvan}`;
 
       if (r.isKar) {
@@ -206,14 +212,14 @@ export function KurFarkiHesapModal({
           borc: 0,
           alacak: matrah,
         });
-        if (includeKdv && kdv > 0) {
+        if (applyKdv && kdv > 0) {
           lines.push({
             id: `${r.id}_391`,
             tarih: todayStr,
             evrakNo: r.faturaNo,
             belgeTuru: 'F',
-            muhasebeKodu: '391.20',
-            cariUnvan: 'Hesaplanan KDV (%20 Kur Farkı)',
+            muhasebeKodu: `391.${kdvSuffix}`,
+            cariUnvan: `Hesaplanan KDV (%${kdvOran} Kur Farkı)`,
             aciklama,
             borc: 0,
             alacak: kdv,
@@ -231,14 +237,14 @@ export function KurFarkiHesapModal({
           borc: matrah,
           alacak: 0,
         });
-        if (includeKdv && kdv > 0) {
+        if (applyKdv && kdv > 0) {
           lines.push({
             id: `${r.id}_191`,
             tarih: todayStr,
             evrakNo: r.faturaNo,
             belgeTuru: 'F',
-            muhasebeKodu: '191.20',
-            cariUnvan: 'İndirilecek KDV (%20 Kur Farkı)',
+            muhasebeKodu: `191.${kdvSuffix}`,
+            cariUnvan: `İndirilecek KDV (%${kdvOran} Kur Farkı)`,
             aciklama,
             borc: kdv,
             alacak: 0,
@@ -314,8 +320,12 @@ export function KurFarkiHesapModal({
                 onChange={(e) => setIncludeKdv(e.target.checked)}
                 className="rounded border-slate-300"
               />
-              Kur farkı tutarından %20 İç KDV (191 / 391) ayrıştır
+              Kur farkından İç KDV (191 / 391 — asıl fatura KDV oranıyla) ayrıştır
             </label>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+            <b>VUK m.280 Dönem Sonu Değerleme Uyarısı:</b> Dönem sonu (31.03 / 30.06 / 30.09 / 31.12) değerlemelerinde oluşan kur farkları KDV&apos;ye tabi değildir; yalnızca fiili tahsilat/ödeme kaynaklı kur farkları için asıl faturanın KDV oranında (KDV Kanunu m.24/c) iç KDV ayrıştırılır.
           </div>
 
           {/* Dövizli Faturalar Tablosu */}
@@ -365,11 +375,10 @@ export function KurFarkiHesapModal({
                         <div className="font-semibold text-slate-800 flex items-center gap-1.5">
                           <Badge
                             variant="outline"
-                            className={`text-[10px] px-1 py-0 ${
-                              r.tip === 'satis'
+                            className={`text-[10px] px-1 py-0 ${r.tip === 'satis'
                                 ? 'border-blue-200 text-blue-700 bg-blue-50'
                                 : 'border-amber-200 text-amber-700 bg-amber-50'
-                            }`}
+                              }`}
                           >
                             {r.tip === 'satis' ? 'SATIŞ' : 'ALIŞ'}
                           </Badge>

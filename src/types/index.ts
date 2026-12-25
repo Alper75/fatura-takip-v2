@@ -704,14 +704,50 @@ export const AYLAR = [
   { value: 12, label: 'Aralık' },
 ];
 
-// Gelir Vergisi Dilimleri (2024)
-export const GELIR_VERGISI_DILIMLERI = [
-  { limit: 110000, oran: 15 },
-  { limit: 230000, oran: 20 },
-  { limit: 580000, oran: 27 },
-  { limit: 3000000, oran: 35 },
-  { limit: Infinity, oran: 40 },
-];
+// Gelir Vergisi Dilimleri (GVK m.103 — Yıl Bazlı)
+export interface GelirVergisiDilimi {
+  limit: number;
+  oran: number;
+}
+
+export const GELIR_VERGISI_DILIMLERI_BY_YEAR: Record<number, GelirVergisiDilimi[]> = {
+  2024: [
+    { limit: 110000, oran: 15 },
+    { limit: 230000, oran: 20 },
+    { limit: 580000, oran: 27 },
+    { limit: 3000000, oran: 35 },
+    { limit: Infinity, oran: 40 },
+  ],
+  2025: [
+    { limit: 158000, oran: 15 },
+    { limit: 330000, oran: 20 },
+    { limit: 800000, oran: 27 },
+    { limit: 4300000, oran: 35 },
+    { limit: Infinity, oran: 40 },
+  ],
+  2026: [
+    { limit: 190000, oran: 15 },
+    { limit: 400000, oran: 20 },
+    { limit: 1000000, oran: 27 },
+    { limit: 5300000, oran: 35 },
+    { limit: Infinity, oran: 40 },
+  ],
+};
+
+export function getGelirVergisiDilimleri(yil?: number): GelirVergisiDilimi[] {
+  const targetYear = yil ?? new Date().getFullYear();
+  if (GELIR_VERGISI_DILIMLERI_BY_YEAR[targetYear]) {
+    return GELIR_VERGISI_DILIMLERI_BY_YEAR[targetYear];
+  }
+  const years = Object.keys(GELIR_VERGISI_DILIMLERI_BY_YEAR).map(Number).sort((a, b) => a - b);
+  if (targetYear > years[years.length - 1]) {
+    return GELIR_VERGISI_DILIMLERI_BY_YEAR[years[years.length - 1]];
+  }
+  return GELIR_VERGISI_DILIMLERI_BY_YEAR[years[0]];
+}
+
+// Geriye dönük uyumluluk: aktif yıl dilimleri
+export const GELIR_VERGISI_DILIMLERI: GelirVergisiDilimi[] = getGelirVergisiDilimleri();
 
 // ==================== MUTABAKAT ====================
 export type MutabakatDurum = 'Bekliyor' | 'Mutabık' | 'Onaysız';

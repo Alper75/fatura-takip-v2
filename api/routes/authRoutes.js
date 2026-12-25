@@ -14,6 +14,21 @@ import { n } from '../utils/shared.js';
 
 const router = express.Router();
 
+const requireCompanyId = (req, res, next) => {
+  if (!req.user || !req.user.companyId) {
+    return res.status(403).json({ success: false, message: 'Şirket bilgisi eksik.' });
+  }
+  next();
+};
+
+const vehicleManageMiddleware = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
+  if (req.user.role === 'super_admin' || req.user.role === 'admin') return next();
+  const p = req.user.permissions || {};
+  if (p.alisFaturalari === true || p.muhasebeLuca === true) return next();
+  return res.status(403).json({ success: false, message: 'Araç yönetimi için yetkiniz bulunmamaktadır.' });
+};
+
 router.post('/api/auth/login', async (req, res) => {
   const { tc, password } = req.body;
   if (!tc || !password) return res.status(400).json({ success: false, message: 'TC ve şifre gereklidir.' });
@@ -278,8 +293,8 @@ router.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, async (re
 
 router.post('/api/auth/change-password', authMiddleware, async (req, res) => {
   const { newPassword } = req.body;
-  if (!newPassword || String(newPassword).length < 4) {
-    return res.status(400).json({ success: false, message: 'En az 4 karakterli yeni şifre gereklidir.' });
+  if (!newPassword || String(newPassword).length < 8) {
+    return res.status(400).json({ success: false, message: 'En az 8 karakterli yeni şifre gereklidir.' });
   }
   try {
     const hashedPassword = bcrypt.hashSync(newPassword, 10);
@@ -306,9 +321,9 @@ router.get('/api/personnel/me', authMiddleware, async (req, res) => {
 });
 
 // --- MY COMPANY (All Users) ---
-router.get('/api/my-company', authMiddleware, async (req, res) => {
+router.get('/api/my-company', authMiddleware, requireCompanyId, async (req, res) => {
   try {
-    const compId = req.user.companyId || 1;
+    const compId = req.user.companyId;
     const [rs, vRs] = await Promise.all([
       client.execute({
         sql: 'SELECT id, name, tax_no, address, email, company_type, status FROM companies WHERE id = ?',
@@ -330,9 +345,9 @@ router.get('/api/my-company', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/my-company', authMiddleware, adminMiddleware, async (req, res) => {
+router.put('/api/my-company', authMiddleware, adminMiddleware, requireCompanyId, async (req, res) => {
   const { name, tax_no, address, email, company_type } = req.body;
-  const compId = req.user.companyId || 1;
+  const compId = req.user.companyId;
   try {
     const existing = await client.execute({
       sql: 'SELECT * FROM companies WHERE id = ?',
@@ -359,7 +374,7 @@ router.put('/api/my-company', authMiddleware, adminMiddleware, async (req, res) 
 });
 
 // --- VEHICLES ---
-router.post('/api/vehicles', authMiddleware, async (req, res) => {
+router.post('/api/vehicles', authMiddleware, vehicleManageMiddleware, requireCompanyId, async (req, res) => {
   const { plate, type, brand_model } = req.body;
   if (!plate || !type) return res.status(400).json({ success: false, message: 'Plaka ve araç türü gereklidir.' });
   try {
@@ -373,7 +388,7 @@ router.post('/api/vehicles', authMiddleware, async (req, res) => {
   }
 });
 
-router.delete('/api/vehicles/:id', authMiddleware, async (req, res) => {
+router.delete('/api/vehicles/:id', authMiddleware, vehicleManageMiddleware, requireCompanyId, async (req, res) => {
   const { id } = req.params;
   try {
     await client.execute({

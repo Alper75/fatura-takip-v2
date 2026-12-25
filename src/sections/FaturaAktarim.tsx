@@ -61,7 +61,7 @@ export function FaturaAktarim() {
       });
       try {
         localStorage.setItem('fatura_app_transferred_invoices_v1', JSON.stringify(next));
-      } catch {}
+      } catch { }
       return next;
     });
 
@@ -74,7 +74,7 @@ export function FaturaAktarim() {
     apiFetch('/api/luca/mark-transferred', {
       method: 'POST',
       body: JSON.stringify({ items: dbItems })
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   const toggleInvoiceTransferredStatus = (inv: any) => {
@@ -92,7 +92,7 @@ export function FaturaAktarim() {
       }
       try {
         localStorage.setItem('fatura_app_transferred_invoices_v1', JSON.stringify(next));
-      } catch {}
+      } catch { }
       return next;
     });
 
@@ -105,7 +105,7 @@ export function FaturaAktarim() {
           transferredAt: newTimestamp
         }]
       })
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   useEffect(() => {
@@ -153,7 +153,7 @@ export function FaturaAktarim() {
   const getHesapAdi = (inv: any): string => {
     const kod = (inv.muhasebeKodu || '').trim();
     if (!kod) return '';
-    
+
     // 1. Luca Hesap Planında tam eşleşme
     const lucaAcc = (lucaAccounts || []).find((a: any) => a.kod === kod || a.hesapKodu === kod);
     if (lucaAcc && lucaAcc.ad) return `${kod} - ${lucaAcc.ad}`;
@@ -212,7 +212,7 @@ export function FaturaAktarim() {
     try {
       const alisRes = await apiFetch('/api/alis-faturalari');
       const satisRes = await apiFetch('/api/satis-faturalari');
-      
+
       let allInvoices: any[] = [];
       if (alisRes.success) {
         allInvoices = [...allInvoices, ...alisRes.data.map((f: any) => {
@@ -241,7 +241,7 @@ export function FaturaAktarim() {
 
       // Sort by Date
       allInvoices.sort((a, b) => new Date(a.faturaTarihi).getTime() - new Date(b.faturaTarihi).getTime());
-      
+
       setInvoices(allInvoices);
 
       // Veritabanındaki lucaTransferredAt kayıtlarını transferredMap ile birleştir
@@ -254,10 +254,10 @@ export function FaturaAktarim() {
         });
         try {
           localStorage.setItem('fatura_app_transferred_invoices_v1', JSON.stringify(merged));
-        } catch {}
+        } catch { }
         return merged;
       });
-      
+
       // KKEG / Araç giderlerini otomatik tespit edip işaretle
       const autoAracIds = allInvoices.filter(inv => isInvoiceKkegOrArac(inv)).map(inv => inv.id);
       setAracGideriIds(autoAracIds);
@@ -290,7 +290,7 @@ export function FaturaAktarim() {
     }
   };
 
-    const formatTarih = (tarih: string) => {
+  const formatTarih = (tarih: string) => {
     if (!tarih) return '';
     const str = String(tarih).trim();
     if (str.includes('/')) return str;
@@ -329,7 +329,7 @@ export function FaturaAktarim() {
               kdv20: Number(b.oran) === 20 ? round2(b.kdv) : 0,
             }));
         }
-      } catch {}
+      } catch { }
     }
 
     // 2. kdv1 / kdv10 / kdv20 sütunlarından oran bazlı alt satırları türet
@@ -517,7 +517,7 @@ export function FaturaAktarim() {
           tevkifatVal = '4';
           istisnaOranStr = '9/10';
           istisnaKodNo = dbKod && dbKod.length === 3 ? dbKod : '606'; // 606: İşgücü / 602: Danışmanlık
-        } else if (oran.includes('Tam')) {
+        } else if (oran.includes('10/10') || oran.includes('Tam')) {
           tevkifatVal = '5';
           istisnaOranStr = 'Tam';
           istisnaKodNo = dbKod && dbKod.length === 3 ? dbKod : '601';
@@ -582,12 +582,12 @@ export function FaturaAktarim() {
         kodFull: kodFullStr,
         stopajTutari: stopajTutar,
         stopajKodu: hasActualStopaj ? stopajKoduVal : '',
-        beyanBelgeTuru: (fNo.startsWith('SMM') || inv.tur === 'smm' || inv.tip === 'smm') 
-          ? '8' 
-          : (isAlis 
-              ? (fNo.length >= 16 || fNo.startsWith('GİB') || fNo.startsWith('EAR') || fNo.startsWith('EAF') || fNo.startsWith('FAT') ? '9' : '1')
-              : (fNo.length >= 16 || fNo.startsWith('GİB') || fNo.startsWith('EAR') || fNo.startsWith('EAF') ? '7' : '1')
-            ),
+        beyanBelgeTuru: (fNo.startsWith('SMM') || inv.tur === 'smm' || inv.tip === 'smm')
+          ? '8'
+          : (isAlis
+            ? (fNo.length >= 16 || fNo.startsWith('GİB') || fNo.startsWith('EAR') || fNo.startsWith('EAF') || fNo.startsWith('FAT') ? '9' : '1')
+            : (fNo.length >= 16 || fNo.startsWith('GİB') || fNo.startsWith('EAR') || fNo.startsWith('EAF') ? '7' : '1')
+          ),
         alisSatisTuru: isAlis ? '1' : '1',
         kayitAltTuru: '1',
         item_type: isAlis ? 'standard' : 'standard',
@@ -603,7 +603,7 @@ export function FaturaAktarim() {
     // Fiş denetimi ve mahsup kontrolünde kullanıcı satırları bölmüş/özelleştirmişse direkt o satırları kullan!
     let customRows = fatura.mahsupSatirlari;
     if (typeof customRows === 'string') {
-      try { customRows = JSON.parse(customRows); } catch {}
+      try { customRows = JSON.parse(customRows); } catch { }
     }
     if (Array.isArray(customRows) && customRows.length > 0) {
       return customRows.map((m: any) => ({
@@ -625,11 +625,11 @@ export function FaturaAktarim() {
     const isIade = isExplicitIade || (isAlis
       ? (parseFloat(fatura.toplamTutar || 0) < 0 || (fatura.malHizmetAdi && String(fatura.malHizmetAdi).toLowerCase().includes('iade')))
       : (parseFloat(fatura.alinanUcret || 0) < 0 || (fatura.aciklama && String(fatura.aciklama).toLowerCase().includes('iade'))));
-    
+
     // Karşı Hesap (Cari / Kasa / Banka / Ortaklar 331) Belirleme:
     // 1. Faturada tanımlanmış veya Mahsup Kontrolü'nde seçilmiş Karşı Hesap Kodu EN ÖNCELİKLİDİR (Örn: 331, 331.01, 100.01, 102.01)
     let cariKod = (fatura.karsiHesapKodu || fatura.karsi_hesap_kodu || '').trim();
-    
+
     // 2. Faturada özel karşı hesap seçilmemişse, bağlı carinin hesap kodunu kullan
     if (!cariKod && fatura.cariId) {
       const matchedCari = cariler.find(c => c.id === fatura.cariId);
@@ -642,7 +642,7 @@ export function FaturaAktarim() {
     if (!cariKod) {
       cariKod = isAlis ? '320.01' : '120.01';
     }
-    
+
     const kdvOrani = (fatura.kdvOrani !== undefined && fatura.kdvOrani !== null && fatura.kdvOrani !== '' ? fatura.kdvOrani : 20).toString();
     const matrah = Math.abs(parseFloat(fatura.matrah) || 0);
     const kdvTutar = Math.abs(parseFloat(fatura.kdvTutari) || 0);
@@ -664,12 +664,12 @@ export function FaturaAktarim() {
           gelirGiderKod = settings.satis_matrah?.[kdvOrani] || settings.varsayilanSatisKodu || '600';
         }
       } else {
-        gelirGiderKod = isIade 
-          ? (settings.alis_iade_matrah?.[kdvOrani] || '600') 
+        gelirGiderKod = isIade
+          ? (settings.alis_iade_matrah?.[kdvOrani] || '600')
           : (settings.alis_matrah?.[kdvOrani] || settings.varsayilanAlisKodu || '153');
       }
     }
-    
+
     // KDV Hesabı
     let kdvKodu = '';
     if (fatura.kdvHesapKodu) {
@@ -723,7 +723,7 @@ export function FaturaAktarim() {
     }
 
     const toplam = Math.round((effectiveMatrah + kdvTutar + effectiveOiv) * 100) / 100;
-    
+
     const evrakNo = fatura.faturaNo || '';
     const aciklama = fatura.aciklama || (isAlis ? `Alış Faturası - ${fatura.ad || fatura.tedarikciAdi || ''}` : `Satış Faturası - ${fatura.ad || ''}`);
 
@@ -739,125 +739,125 @@ export function FaturaAktarim() {
     });
 
     if (isAlis) {
-        if (!isIade) {
+      if (!isIade) {
+        if (isAracGideri) {
+          const matrahGider = Math.round(effectiveMatrah * 0.70 * 100) / 100;
+          const matrahKkeg = Math.round((effectiveMatrah - matrahGider) * 100) / 100;
+          const kkegHesapKodu = settings?.aracGiderKkegKodu || '689.02';
+
+          satirListesi.push(createRow(gelirGiderKod, matrahGider, 0, aciklama + ' (%70 Gider)'));
+          let giderKdvToplam = 0;
+          if (hasMultiKdv) {
+            multiKdvBuckets.forEach(b => {
+              const bGider = Math.round(b.tutar * 0.70 * 100) / 100;
+              if (bGider > 0) {
+                giderKdvToplam = Math.round((giderKdvToplam + bGider) * 100) / 100;
+                satirListesi.push(createRow(b.kod, bGider, 0, `${aciklama} (%${b.oran} KDV %70 İndirilecek)`, b.oran));
+              }
+            });
+          } else {
+            giderKdvToplam = Math.round(kdvTutar * 0.70 * 100) / 100;
+            if (giderKdvToplam > 0) {
+              satirListesi.push(createRow(kdvKodu, giderKdvToplam, 0, aciklama + ' (%70 İndirilecek KDV)'));
+            }
+          }
+          const kdvKkeg = Math.round((kdvTutar - giderKdvToplam) * 100) / 100;
+          const topKkeg = Math.round((matrahKkeg + kdvKkeg) * 100) / 100;
+          if (topKkeg > 0) {
+            satirListesi.push(createRow(kkegHesapKodu, topKkeg, 0, aciklama + ' (%30 KKEG ve İndirilemeyen KDV)'));
+          }
+        } else {
+          satirListesi.push(createRow(gelirGiderKod, effectiveMatrah, 0, aciklama));
+          if (hasMultiKdv) {
+            multiKdvBuckets.forEach(b => {
+              satirListesi.push(createRow(b.kod, b.tutar, 0, `${aciklama} (%${b.oran} KDV)`, b.oran));
+            });
+          } else if (kdvTutar > 0) {
+            satirListesi.push(createRow(kdvKodu, kdvTutar, 0, aciklama));
+          }
+        }
+
+        if (effectiveOiv > 0) {
+          // ÖTV/BTV/TRT (maliyete giren) ve Konaklama/Damga/BSMV gider kısmı KKEG değildir → gider hesabına eklenir
+          const ekGiderVergi = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
+          const kkegVergi = Math.round((effectiveOiv - ekGiderVergi) * 100) / 100;
+          if (ekGiderVergi > 0) {
             if (isAracGideri) {
-                const matrahGider = Math.round(effectiveMatrah * 0.70 * 100) / 100;
-                const matrahKkeg = Math.round((effectiveMatrah - matrahGider) * 100) / 100;
-                const kkegHesapKodu = settings?.aracGiderKkegKodu || '689.02';
-
-                satirListesi.push(createRow(gelirGiderKod, matrahGider, 0, aciklama + ' (%70 Gider)'));
-                let giderKdvToplam = 0;
-                if (hasMultiKdv) {
-                  multiKdvBuckets.forEach(b => {
-                    const bGider = Math.round(b.tutar * 0.70 * 100) / 100;
-                    if (bGider > 0) {
-                      giderKdvToplam = Math.round((giderKdvToplam + bGider) * 100) / 100;
-                      satirListesi.push(createRow(b.kod, bGider, 0, `${aciklama} (%${b.oran} KDV %70 İndirilecek)`, b.oran));
-                    }
-                  });
-                } else {
-                  giderKdvToplam = Math.round(kdvTutar * 0.70 * 100) / 100;
-                  if (giderKdvToplam > 0) {
-                    satirListesi.push(createRow(kdvKodu, giderKdvToplam, 0, aciklama + ' (%70 İndirilecek KDV)'));
-                  }
-                }
-                const kdvKkeg = Math.round((kdvTutar - giderKdvToplam) * 100) / 100;
-                const topKkeg = Math.round((matrahKkeg + kdvKkeg) * 100) / 100;
-                if (topKkeg > 0) {
-                  satirListesi.push(createRow(kkegHesapKodu, topKkeg, 0, aciklama + ' (%30 KKEG ve İndirilemeyen KDV)'));
-                }
+              const ekPay = Math.round(ekGiderVergi * 0.70 * 100) / 100;
+              satirListesi.push(createRow(gelirGiderKod, ekPay, 0, aciklama + ' (ÖTV / Ek Vergi %70 Gider)', '0'));
+              satirListesi.push(createRow(settings?.aracGiderKkegKodu || '689.02', Math.round((ekGiderVergi - ekPay) * 100) / 100, 0, aciklama + ' (ÖTV / Ek Vergi %30 KKEG)', '0'));
             } else {
-                satirListesi.push(createRow(gelirGiderKod, effectiveMatrah, 0, aciklama));
-                if (hasMultiKdv) {
-                  multiKdvBuckets.forEach(b => {
-                    satirListesi.push(createRow(b.kod, b.tutar, 0, `${aciklama} (%${b.oran} KDV)`, b.oran));
-                  });
-                } else if (kdvTutar > 0) {
-                  satirListesi.push(createRow(kdvKodu, kdvTutar, 0, aciklama));
-                }
+              satirListesi.push(createRow(gelirGiderKod, ekGiderVergi, 0, aciklama + ' (ÖTV / BTV / Konaklama Vergisi)', '0'));
             }
-
-            if (effectiveOiv > 0) {
-              // ÖTV/BTV/TRT (maliyete giren) ve Konaklama/Damga/BSMV gider kısmı KKEG değildir → gider hesabına eklenir
-              const ekGiderVergi = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
-              const kkegVergi = Math.round((effectiveOiv - ekGiderVergi) * 100) / 100;
-              if (ekGiderVergi > 0) {
-                if (isAracGideri) {
-                  const ekPay = Math.round(ekGiderVergi * 0.70 * 100) / 100;
-                  satirListesi.push(createRow(gelirGiderKod, ekPay, 0, aciklama + ' (ÖTV / Ek Vergi %70 Gider)', '0'));
-                  satirListesi.push(createRow(settings?.aracGiderKkegKodu || '689.02', Math.round((ekGiderVergi - ekPay) * 100) / 100, 0, aciklama + ' (ÖTV / Ek Vergi %30 KKEG)', '0'));
-                } else {
-                  satirListesi.push(createRow(gelirGiderKod, ekGiderVergi, 0, aciklama + ' (ÖTV / BTV / Konaklama Vergisi)', '0'));
-                }
-              }
-              if (kkegVergi > 0) {
-                satirListesi.push(createRow(settings?.oivKodu || '689.01', kkegVergi, 0, aciklama + ' (ÖİV / Telsiz Ücreti KKEG)', '0'));
-              }
-            }
-
-            if (tevkifatTutar > 0) {
-              satirListesi.push(createRow(settings?.tevkifat || '360.01', 0, tevkifatTutar, aciklama + ' (KDV Tevkifatı)'));
-            }
-            if (stopajTutar > 0) {
-              satirListesi.push(createRow(settings?.alisStopaj || settings?.stopaj || '360.02', 0, stopajTutar, aciklama + ' (Stopaj Kesintisi)'));
-            }
-
-            // toplam = effectiveMatrah + kdvTutar + effectiveOiv olduğu için çift tevkifat düşümü olmadan Borç === Alacak sağlar
-            const netAlisCariAlacak = Math.max(0, Math.round((toplam - tevkifatTutar - stopajTutar) * 100) / 100);
-            satirListesi.push(createRow(cariKod, 0, netAlisCariAlacak, aciklama));
-        } else {
-            const netAlisIadeCariBorc = Math.max(0, Math.round((toplam - tevkifatTutar - stopajTutar) * 100) / 100);
-            satirListesi.push(createRow(cariKod, netAlisIadeCariBorc, 0, aciklama));
-            if (tevkifatTutar > 0) {
-              satirListesi.push(createRow(settings?.tevkifat || '360.01', tevkifatTutar, 0, aciklama + ' (KDV Tevkifat İade)'));
-            }
-            if (stopajTutar > 0) {
-              satirListesi.push(createRow(settings?.alisStopaj || settings?.stopaj || '360.02', stopajTutar, 0, aciklama + ' (Stopaj İade)'));
-            }
-            satirListesi.push(createRow(gelirGiderKod, 0, effectiveMatrah, aciklama));
-            if (hasMultiKdv) {
-              multiKdvBuckets.forEach(b => {
-                satirListesi.push(createRow(b.kod, 0, b.tutar, `${aciklama} (%${b.oran} KDV İade)`, b.oran));
-              });
-            } else if (kdvTutar > 0) {
-              satirListesi.push(createRow(kdvKodu, 0, kdvTutar, aciklama));
-            }
-            if (effectiveOiv > 0) {
-              const ekGiderVergiIade = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
-              const kkegVergiIade = Math.round((effectiveOiv - ekGiderVergiIade) * 100) / 100;
-              if (ekGiderVergiIade > 0) satirListesi.push(createRow(gelirGiderKod, 0, ekGiderVergiIade, aciklama + ' (ÖTV / Ek Vergi İade)', '0'));
-              if (kkegVergiIade > 0) satirListesi.push(createRow(settings?.oivKodu || '689.01', 0, kkegVergiIade, aciklama + ' (ÖİV İade)', '0'));
-            }
+          }
+          if (kkegVergi > 0) {
+            satirListesi.push(createRow(settings?.oivKodu || '689.01', kkegVergi, 0, aciklama + ' (ÖİV / Telsiz Ücreti KKEG)', '0'));
+          }
         }
+
+        if (tevkifatTutar > 0) {
+          satirListesi.push(createRow(settings?.tevkifat || '360.01', 0, tevkifatTutar, aciklama + ' (KDV Tevkifatı)'));
+        }
+        if (stopajTutar > 0) {
+          satirListesi.push(createRow(settings?.alisStopaj || settings?.stopaj || '360.02', 0, stopajTutar, aciklama + ' (Stopaj Kesintisi)'));
+        }
+
+        // toplam = effectiveMatrah + kdvTutar + effectiveOiv olduğu için çift tevkifat düşümü olmadan Borç === Alacak sağlar
+        const netAlisCariAlacak = Math.max(0, Math.round((toplam - tevkifatTutar - stopajTutar) * 100) / 100);
+        satirListesi.push(createRow(cariKod, 0, netAlisCariAlacak, aciklama));
+      } else {
+        const netAlisIadeCariBorc = Math.max(0, Math.round((toplam - tevkifatTutar - stopajTutar) * 100) / 100);
+        satirListesi.push(createRow(cariKod, netAlisIadeCariBorc, 0, aciklama));
+        if (tevkifatTutar > 0) {
+          satirListesi.push(createRow(settings?.tevkifat || '360.01', tevkifatTutar, 0, aciklama + ' (KDV Tevkifat İade)'));
+        }
+        if (stopajTutar > 0) {
+          satirListesi.push(createRow(settings?.alisStopaj || settings?.stopaj || '360.02', stopajTutar, 0, aciklama + ' (Stopaj İade)'));
+        }
+        satirListesi.push(createRow(gelirGiderKod, 0, effectiveMatrah, aciklama));
+        if (hasMultiKdv) {
+          multiKdvBuckets.forEach(b => {
+            satirListesi.push(createRow(b.kod, 0, b.tutar, `${aciklama} (%${b.oran} KDV İade)`, b.oran));
+          });
+        } else if (kdvTutar > 0) {
+          satirListesi.push(createRow(kdvKodu, 0, kdvTutar, aciklama));
+        }
+        if (effectiveOiv > 0) {
+          const ekGiderVergiIade = Math.round(Math.min(effectiveOiv, Math.max(0, parseFloat(fatura.otvTutari) || 0) + Math.max(0, parseFloat(fatura.konaklamaVergisi) || 0)) * 100) / 100;
+          const kkegVergiIade = Math.round((effectiveOiv - ekGiderVergiIade) * 100) / 100;
+          if (ekGiderVergiIade > 0) satirListesi.push(createRow(gelirGiderKod, 0, ekGiderVergiIade, aciklama + ' (ÖTV / Ek Vergi İade)', '0'));
+          if (kkegVergiIade > 0) satirListesi.push(createRow(settings?.oivKodu || '689.01', 0, kkegVergiIade, aciklama + ' (ÖİV İade)', '0'));
+        }
+      }
     } else {
-        if (!isIade) {
-            const netKdvTutar = Math.max(0, kdvTutar - tevkifatTutar);
-            const netSatisCariBorc = Math.max(0, Math.round((matrah + netKdvTutar - stopajTutar) * 100) / 100);
-            satirListesi.push(createRow(cariKod, netSatisCariBorc, 0, aciklama));
+      if (!isIade) {
+        const netKdvTutar = Math.max(0, kdvTutar - tevkifatTutar);
+        const netSatisCariBorc = Math.max(0, Math.round((matrah + netKdvTutar - stopajTutar) * 100) / 100);
+        satirListesi.push(createRow(cariKod, netSatisCariBorc, 0, aciklama));
 
-            if (stopajTutar > 0) {
-              const stopajHesabi = settings?.satisStopaj || settings?.stopaj || '193';
-              satirListesi.push(createRow(stopajHesabi, stopajTutar, 0, aciklama + ' (Stopaj Kesintisi)'));
-            }
-
-            satirListesi.push(createRow(gelirGiderKod, 0, matrah, aciklama));
-
-            if (netKdvTutar > 0) {
-              satirListesi.push(createRow(kdvKodu, 0, netKdvTutar, aciklama + (tevkifatTutar > 0 ? ' (Tevkifatlı KDV)' : '')));
-            }
-        } else {
-            const netIadeKdv = Math.max(0, kdvTutar - tevkifatTutar);
-            const netSatisIadeCariAlacak = Math.max(0, Math.round((matrah + netIadeKdv - stopajTutar) * 100) / 100);
-            satirListesi.push(createRow(gelirGiderKod, matrah, 0, aciklama));
-            if (netIadeKdv > 0) {
-              satirListesi.push(createRow(kdvKodu, netIadeKdv, 0, aciklama));
-            }
-            if (stopajTutar > 0) {
-              const stopajHesabi = settings?.satisStopaj || settings?.stopaj || '193';
-              satirListesi.push(createRow(stopajHesabi, 0, stopajTutar, aciklama + ' (Stopaj İade)'));
-            }
-            satirListesi.push(createRow(cariKod, 0, netSatisIadeCariAlacak, aciklama));
+        if (stopajTutar > 0) {
+          const stopajHesabi = settings?.satisStopaj || settings?.stopaj || '193';
+          satirListesi.push(createRow(stopajHesabi, stopajTutar, 0, aciklama + ' (Stopaj Kesintisi)'));
         }
+
+        satirListesi.push(createRow(gelirGiderKod, 0, matrah, aciklama));
+
+        if (netKdvTutar > 0) {
+          satirListesi.push(createRow(kdvKodu, 0, netKdvTutar, aciklama + (tevkifatTutar > 0 ? ' (Tevkifatlı KDV)' : '')));
+        }
+      } else {
+        const netIadeKdv = Math.max(0, kdvTutar - tevkifatTutar);
+        const netSatisIadeCariAlacak = Math.max(0, Math.round((matrah + netIadeKdv - stopajTutar) * 100) / 100);
+        satirListesi.push(createRow(gelirGiderKod, matrah, 0, aciklama));
+        if (netIadeKdv > 0) {
+          satirListesi.push(createRow(kdvKodu, netIadeKdv, 0, aciklama));
+        }
+        if (stopajTutar > 0) {
+          const stopajHesabi = settings?.satisStopaj || settings?.stopaj || '193';
+          satirListesi.push(createRow(stopajHesabi, 0, stopajTutar, aciklama + ' (Stopaj İade)'));
+        }
+        satirListesi.push(createRow(cariKod, 0, netSatisIadeCariAlacak, aciklama));
+      }
     }
     return satirListesi;
   };
@@ -1133,7 +1133,7 @@ export function FaturaAktarim() {
   const executeExtensionExportIsletme = (selectedInvoices: any[], customStopajMap?: Record<string, string>) => {
     const hizliFisItems = getLucaHizliFisItems(selectedInvoices, customStopajMap);
     const isletmeRows = selectedInvoices.flatMap(inv => getIsletmeDefteriSatirlari(inv, aracGideriIds.includes(inv.id)));
-    
+
     const rawInvoices = selectedInvoices.map(inv => {
       const hasActualStopaj = isInvoiceStopajli(inv);
       const stopajTutar = typeof inv.stopajTutari === 'number'
@@ -1205,7 +1205,7 @@ export function FaturaAktarim() {
 
     // B) CustomEvent & PostMessage
     const payload = { targetCompany, isIsletme: true, invoices: hizliFisItems, hizliFisItems, isletmeRows, faturalar: rawInvoices, count: selectedInvoices.length };
-    
+
     window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_SEND_ISLETME', { detail: hizliFisItems }));
     window.dispatchEvent(new CustomEvent('FATURA_APP_LUCA_DATA', { detail: payload }));
     window.dispatchEvent(new CustomEvent('LUCA_SEND_INVOICES', { detail: hizliFisItems }));
@@ -1313,7 +1313,7 @@ export function FaturaAktarim() {
   const handleCopyScriptClick = () => {
     if (selectedIds.length === 0) return toast.error('Lütfen fatura seçin.');
     const selectedInvoices = sortInvoicesChronologically(invoices.filter(inv => selectedIds.includes(inv.id)));
-    
+
     // Stopajlı faturaları tespit et (Sadece fiilen stopajı olanlar)
     const stopajList = selectedInvoices.filter(inv => isInvoiceStopajli(inv));
 
@@ -1379,7 +1379,7 @@ export function FaturaAktarim() {
   const handleStopajModalConfirm = (updatedKodMap: Record<string, string>) => {
     setStopajKodMap(prev => ({ ...prev, ...updatedKodMap }));
     const selectedInvoices = sortInvoicesChronologically(invoices.filter(inv => selectedIds.includes(inv.id)));
-    
+
     if (stopajModalAction === 'copy_script') {
       executeCopyScript(selectedInvoices, updatedKodMap);
     } else {
@@ -1445,8 +1445,8 @@ export function FaturaAktarim() {
             )}
           </div>
           <p className="text-sm text-slate-500">
-            {isIsletmeDefteri 
-              ? '2. Sınıf işletme defteri için faturalarınızı hesap kodu olmadan doğrudan Gelir / Gider ve KDV Matrah dökümü olarak aktarın.' 
+            {isIsletmeDefteri
+              ? '2. Sınıf işletme defteri için faturalarınızı hesap kodu olmadan doğrudan Gelir / Gider ve KDV Matrah dökümü olarak aktarın.'
               : '1. Sınıf tüccarlar için faturaları 600 Gelir, 153/770 Gider ve 391/191 KDV hesap kodlarıyla Luca Mahsup Fişi formatında aktarın.'}
           </p>
         </div>
@@ -1485,8 +1485,8 @@ export function FaturaAktarim() {
             </div>
             <div className="space-y-1">
               <label className="text-xs text-slate-500">Fatura Türü</label>
-              <select 
-                value={filterType} 
+              <select
+                value={filterType}
                 onChange={(e: any) => setFilterType(e.target.value)}
                 className="h-9 border border-input rounded-md px-3 text-sm bg-background"
               >
@@ -1497,8 +1497,8 @@ export function FaturaAktarim() {
             </div>
             <div className="space-y-1">
               <label className="text-xs text-slate-500">Aktarım Durumu</label>
-              <select 
-                value={transferFilter} 
+              <select
+                value={transferFilter}
                 onChange={(e: any) => setTransferFilter(e.target.value)}
                 className="h-9 border border-input rounded-md px-3 text-sm bg-background"
               >
@@ -1512,10 +1512,10 @@ export function FaturaAktarim() {
             </Button>
 
             <div className="ml-auto flex items-center gap-2">
-              <Button 
-                onClick={handleExcelExport} 
-                disabled={selectedIds.length === 0} 
-                variant="outline" 
+              <Button
+                onClick={handleExcelExport}
+                disabled={selectedIds.length === 0}
+                variant="outline"
                 className="h-9 gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -1523,10 +1523,10 @@ export function FaturaAktarim() {
               </Button>
 
               {isIsletmeDefteri && (
-                <Button 
-                  onClick={handleCopyScriptClick} 
-                  disabled={selectedIds.length === 0} 
-                  variant="outline" 
+                <Button
+                  onClick={handleCopyScriptClick}
+                  disabled={selectedIds.length === 0}
+                  variant="outline"
                   className="h-9 gap-1.5 border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100"
                   title="Luca Hızlı Fiş (hizliFisPopUp.do) sayfasına otomatik yapıştırma scripti kopyalar"
                 >
@@ -1548,12 +1548,12 @@ export function FaturaAktarim() {
                 </Button>
               )}
 
-              <Button 
-                onClick={handleExtensionExportClick} 
-                disabled={selectedIds.length === 0} 
+              <Button
+                onClick={handleExtensionExportClick}
+                disabled={selectedIds.length === 0}
                 className="h-9 gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
               >
-                <Send className="w-4 h-4" /> 
+                <Send className="w-4 h-4" />
                 {isIsletmeDefteri ? "Luca'ya Aktar (İşletme)" : "Luca'ya Aktar (Mahsup)"}
               </Button>
             </div>
@@ -1611,8 +1611,8 @@ export function FaturaAktarim() {
                     const resolvedKdvKod = inv.kdvHesapKodu || (isAlis ? (settings?.alis?.[String(inv.kdvOrani || 20)] || '191.20') : (settings?.satis?.[String(inv.kdvOrani || 20)] || '391.20'));
 
                     return (
-                      <TableRow 
-                        key={inv.id} 
+                      <TableRow
+                        key={inv.id}
                         className={selectedIds.includes(inv.id) ? 'bg-indigo-50/40' : ''}
                         data-luca-no={inv.faturaNo || ''}
                         data-luca-tarih={inv.faturaTarihi}
@@ -1712,11 +1712,11 @@ export function FaturaAktarim() {
                         <TableCell className="text-center">
                           {isAlis && (
                             <div className="flex flex-col items-center gap-1">
-                              <Checkbox 
-                                checked={isArac} 
+                              <Checkbox
+                                checked={isArac}
                                 onCheckedChange={(checked) => {
                                   setAracGideriIds(prev => checked ? [...prev, inv.id] : prev.filter(i => i !== inv.id));
-                                }} 
+                                }}
                               />
                               {isArac && (
                                 <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1 py-0.2 rounded border border-amber-200 whitespace-nowrap">

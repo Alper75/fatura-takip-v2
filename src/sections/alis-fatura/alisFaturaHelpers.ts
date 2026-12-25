@@ -147,7 +147,7 @@ export const getHesaplanan = (f: FormEntry) => {
   const multiBucketCount = [k1 > 0.009, k10 > 0.009, k20 > 0.009].filter(Boolean).length;
 
   const tevParts = (f.data.tevkifatOrani || '0').split('/');
-  const tevRate = tevParts.length === 2 ? Number(tevParts[0]) / Number(tevParts[1]) : 0;
+  const tevRate = tevParts.length === 2 && Number(tevParts[1]) > 0 ? Number(tevParts[0]) / Number(tevParts[1]) : 0;
   const stopajRate = (parseFloat(f.data.stopajOrani || '0') || 0) / 100;
 
   let matrah: number;
@@ -277,7 +277,8 @@ export const consolidateInvoicesByKdv = (items: any[]): any[] => {
         } else if (topKdv > 0 && isAssignedTopKdvDirectly) {
           let otherKdvSum = 0;
           for (const oi of otherItems) {
-            const rate = parseFloat(oi.kdv_orani) || 10;
+            const parsedRate = parseFloat(oi.kdv_orani);
+            const rate = Number.isFinite(parsedRate) ? parsedRate : 10;
             const mat = oi._numericTotal / (1 + rate / 100);
             otherKdvSum += (oi._numericTotal - mat);
           }

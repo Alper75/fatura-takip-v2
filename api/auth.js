@@ -1,7 +1,17 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'personnel_module_secret_88';
+const JWT_SECRET = (() => {
+  if (process.env.JWT_SECRET && String(process.env.JWT_SECRET).trim()) {
+    return String(process.env.JWT_SECRET).trim();
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('[Auth] KRITIK GUVENLIK HATASI: NODE_ENV=production iken JWT_SECRET ortam degiskeni tanimli olmalidir.');
+  }
+  console.warn('[Auth] UYARI: JWT_SECRET tanimli degil; gelistirme/test icin gecici rastgele anahtar uretildi.');
+  return crypto.randomBytes(32).toString('hex');
+})();
 
 export const DEFAULT_ROLE_PERMISSIONS = {
   super_admin: {

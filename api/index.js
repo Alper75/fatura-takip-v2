@@ -45,7 +45,25 @@ const dbReadyPromise = initDb()
 BigInt.prototype.toJSON = function () { return this.toString(); };
 
 const app = express();
-app.use(cors());
+const allowedOriginsEnv = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+if (allowedOriginsEnv.length > 0) {
+  app.use(cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOriginsEnv.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS engellendi: ${origin}`));
+    },
+    credentials: true
+  }));
+} else {
+  console.warn('[CORS] CORS_ALLOWED_ORIGINS tanımlı değil; mevcut yerel/canlı akış için varsayılan CORS etkin.');
+  app.use(cors());
+}
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 

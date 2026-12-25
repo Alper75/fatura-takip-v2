@@ -76,6 +76,7 @@ export async function resilientTursoFetch(input, init) {
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const useHttps = targetUrl.startsWith('https:');
+    const isEphemeralAgent = useHttps && attempt > 0;
     const agent = useHttps
       ? (attempt === 0 ? tursoHttpsAgent : new https.Agent({ keepAlive: false, timeout: 30000 }))
       : undefined;
@@ -103,6 +104,10 @@ export async function resilientTursoFetch(input, init) {
         continue;
       }
       throw err;
+    } finally {
+      if (isEphemeralAgent && agent) {
+        try { agent.destroy(); } catch {}
+      }
     }
   }
 

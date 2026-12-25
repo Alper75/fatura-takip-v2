@@ -3,10 +3,18 @@ import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
-import { authMiddleware } from '../auth.js';
+import { authMiddleware, permissionMiddleware } from '../auth.js';
 import { n } from '../utils/shared.js';
 
 const router = express.Router();
+const teklifPerm = permissionMiddleware('teklifSiparis');
+
+const escapeHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
 
 async function attachChildItems(rows, childTable, fkCol) {
   if (!rows || rows.length === 0) return [];
@@ -43,7 +51,7 @@ async function generateNextDocNo(table, col, prefix, companyId) {
   return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
 }
 
-router.get('/api/teklifler', authMiddleware, async (req, res) => {
+router.get('/api/teklifler', authMiddleware, teklifPerm, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM teklifler WHERE company_id = ? ORDER BY created_at DESC',
@@ -54,7 +62,7 @@ router.get('/api/teklifler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/teklifler', authMiddleware, async (req, res) => {
+router.post('/api/teklifler', authMiddleware, teklifPerm, async (req, res) => {
   const { tarih, vade_tarihi, cari_id, musteri_adi, musteri_vkn, musteri_vergi_dairesi, musteri_adres, musteri_eposta, musteri_telefon, notlar, kalemler } = req.body;
   const companyId = req.user.companyId;
   const safeKalemler = Array.isArray(kalemler) ? kalemler : [];
@@ -109,7 +117,7 @@ router.post('/api/teklifler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/teklifler/:id', authMiddleware, async (req, res) => {
+router.put('/api/teklifler/:id', authMiddleware, teklifPerm, async (req, res) => {
   const { id } = req.params;
   const { durum, notlar } = req.body;
   try {
@@ -121,7 +129,7 @@ router.put('/api/teklifler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/teklifler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/teklifler/:id', authMiddleware, teklifPerm, async (req, res) => {
   try {
     const checkRs = await client.execute({
       sql: 'SELECT id FROM teklifler WHERE id = ? AND company_id = ?',
@@ -129,7 +137,7 @@ router.delete('/api/teklifler/:id', authMiddleware, async (req, res) => {
     });
     if (checkRs.rows.length > 0) {
       await client.batch([
-        { sql: 'DELETE FROM teklif_kalemleri WHERE teklif_id = ?', args: [req.params.id] },
+        { sql: 'DELETE FROM teklif_kalemleri WHERE teklif_id = ? AND teklif_id IN (SELECT id FROM teklifler WHERE company_id = ?)', args: [req.params.id, req.user.companyId] },
         { sql: 'DELETE FROM teklifler WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }
       ], 'write');
     }
@@ -251,7 +259,7 @@ router.post('/api/public/teklif/:token/reject', async (req, res) => {
 });
 
 // --- ORDERS (SIPARISLER) ---
-router.get('/api/siparisler', authMiddleware, async (req, res) => {
+router.get('/api/siparisler', authMiddleware, teklifPerm, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT s.*, t.musteri_vkn, t.musteri_vergi_dairesi, t.musteri_adres, t.notlar
@@ -266,7 +274,7 @@ router.get('/api/siparisler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/siparisler/:id', authMiddleware, async (req, res) => {
+router.put('/api/siparisler/:id', authMiddleware, teklifPerm, async (req, res) => {
   const { id } = req.params;
   const { durum } = req.body;
   try {
@@ -278,7 +286,7 @@ router.put('/api/siparisler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/siparisler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/siparisler/:id', authMiddleware, teklifPerm, async (req, res) => {
   try {
     const checkRs = await client.execute({
       sql: 'SELECT id FROM siparisler WHERE id = ? AND company_id = ?',
@@ -286,7 +294,7 @@ router.delete('/api/siparisler/:id', authMiddleware, async (req, res) => {
     });
     if (checkRs.rows.length > 0) {
       await client.batch([
-        { sql: 'DELETE FROM siparis_kalemleri WHERE siparis_id = ?', args: [req.params.id] },
+        { sql: 'DELETE FROM siparis_kalemleri WHERE siparis_id = ? AND siparis_id IN (SELECT id FROM siparisler WHERE company_id = ?)', args: [req.params.id, req.user.companyId] },
         { sql: 'DELETE FROM siparisler WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }
       ], 'write');
     }
@@ -296,7 +304,7 @@ router.delete('/api/siparisler/:id', authMiddleware, async (req, res) => {
 
 // --- LUCA HESAP PLANI ENTEGRASYONU ---
 
-router.post('/api/teklifler/:id/send-email', authMiddleware, async (req, res) => {
+router.post('/api/teklifler/:id/send-email', authMiddleware, teklifPerm, async (req, res) => {
   const { to, subject, message } = req.body;
   const { id } = req.params;
   
@@ -337,7 +345,7 @@ router.post('/api/teklifler/:id/send-email', authMiddleware, async (req, res) =>
       to,
       subject,
       text: message,
-      html: String(message || '').replace(/\r?\n/g, '<br/>')
+      html: escapeHtml(message).replace(/\r?\n/g, '<br/>')
     };
 
     const info = await transporter.sendMail(mailOptions);

@@ -85,41 +85,12 @@ export async function addFaturaOdeme(req, res) {
     const fatura = fRs.rows[0];
     const totalInvoiceAmount = parseFloat(fatura.alinan_ucret || fatura.toplam_tutar || 0);
 
-    let chId = null;
-    const cariId = fatura.cari_id;
-    const cleanBankaId = bankaId && bankaId !== 'nakit' ? bankaId : null;
-    const chTuru = type === 'satis' ? 'tahsilat' : 'odeme';
-
-    if (cariId || cleanBankaId) {
-      chId = 'ch_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
-      const cariDesc = aciklama || `${fatura.fatura_no || ''} nolu faturaya istinaden ${type === 'satis' ? 'kısmi tahsilat' : 'kısmi ödeme'}`;
-      await client.execute({
-        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, banka_id, olusturma_tarihi)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [chId, req.user.companyId, cariId || 'sistem', paymentDate, chTuru, paymentAmount, cariDesc, faturaId, cleanBankaId, new Date().toISOString().split('T')[0]]
-      });
-
-      if (cleanBankaId) {
-        const delta = type === 'satis' ? paymentAmount : -paymentAmount;
-        await client.execute({
-          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
-          args: [delta, cleanBankaId, req.user.companyId]
-        });
-      }
-    }
-
-    const savedDekont = dekontDosya ? saveBase64File(dekontDosya, dekontDosyaAdi || 'dekont.pdf', 'dekontlar') : null;
-    await client.execute({
-      sql: `INSERT INTO fatura_tahsilatlar (id, company_id, fatura_id, fatura_tipi, tarih, tutar, banka_id, aciklama, dekont_dosya, dekont_dosya_adi, cari_hareket_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [paymentId, req.user.companyId, faturaId, type, paymentDate, paymentAmount, cleanBankaId, aciklama || null, savedDekont, dekontDosyaAdi || null, chId]
-    });
-
     const sumRs = await client.execute({
       sql: `SELECT COALESCE(SUM(tutar), 0) as total_odenen FROM fatura_tahsilatlar WHERE fatura_id = ? AND company_id = ?`,
       args: [faturaId, req.user.companyId]
     });
-    const totalOdenen = parseFloat(sumRs.rows[0]?.total_odenen || 0);
+    const prevOdenen = parseFloat(sumRs.rows[0]?.total_odenen || 0);
+    const totalOdenen = Math.round((prevOdenen + paymentAmount) * 100) / 100;
     const kalanTutar = Math.max(0, Math.round((totalInvoiceAmount - totalOdenen) * 100) / 100);
 
     let yeniDurum = 'odenmedi';
@@ -129,10 +100,43 @@ export async function addFaturaOdeme(req, res) {
       yeniDurum = 'kismi_odendi';
     }
 
-    await client.execute({
+    let chId = null;
+    const cariId = fatura.cari_id;
+    const cleanBankaId = bankaId && bankaId !== 'nakit' ? bankaId : null;
+    const chTuru = type === 'satis' ? 'tahsilat' : 'odeme';
+    const savedDekont = dekontDosya ? saveBase64File(dekontDosya, dekontDosyaAdi || 'dekont.pdf', 'dekontlar') : null;
+
+    const batchStmts = [];
+    if (cariId || cleanBankaId) {
+      chId = 'ch_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
+      const cariDesc = aciklama || `${fatura.fatura_no || ''} nolu faturaya istinaden ${type === 'satis' ? 'kısmi tahsilat' : 'kısmi ödeme'}`;
+      batchStmts.push({
+        sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, banka_id, olusturma_tarihi)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [chId, req.user.companyId, cariId || 'sistem', paymentDate, chTuru, paymentAmount, cariDesc, faturaId, cleanBankaId, new Date().toISOString().split('T')[0]]
+      });
+
+      if (cleanBankaId) {
+        const delta = type === 'satis' ? paymentAmount : -paymentAmount;
+        batchStmts.push({
+          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+          args: [delta, cleanBankaId, req.user.companyId]
+        });
+      }
+    }
+
+    batchStmts.push({
+      sql: `INSERT INTO fatura_tahsilatlar (id, company_id, fatura_id, fatura_tipi, tarih, tutar, banka_id, aciklama, dekont_dosya, dekont_dosya_adi, cari_hareket_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [paymentId, req.user.companyId, faturaId, type, paymentDate, paymentAmount, cleanBankaId, aciklama || null, savedDekont, dekontDosyaAdi || null, chId]
+    });
+
+    batchStmts.push({
       sql: `UPDATE ${table} SET odenen_tutar = ?, kalan_tutar = ?, odeme_durumu = ?, odeme_tarihi = ? WHERE id = ? AND company_id = ?`,
       args: [totalOdenen, kalanTutar, yeniDurum, paymentDate, faturaId, req.user.companyId]
     });
+
+    await client.batch(batchStmts, 'write');
 
     res.json({
       success: true,
@@ -162,26 +166,6 @@ export async function deleteFaturaOdeme(req, res) {
     const type = payment.fatura_tipi;
     const table = type === 'satis' ? 'satis_faturalari' : 'alis_faturalari';
 
-    if (payment.cari_hareket_id) {
-      await client.execute({
-        sql: `DELETE FROM cari_hareketler WHERE id = ? AND company_id = ?`,
-        args: [payment.cari_hareket_id, req.user.companyId]
-      }).catch(() => { });
-    }
-    if (payment.banka_id && payment.banka_id !== 'nakit') {
-      const payAmt = parseFloat(payment.tutar) || 0;
-      const reverseDelta = type === 'satis' ? -payAmt : payAmt;
-      await client.execute({
-        sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
-        args: [reverseDelta, payment.banka_id, req.user.companyId]
-      }).catch(() => { });
-    }
-
-    await client.execute({
-      sql: `DELETE FROM fatura_tahsilatlar WHERE id = ? AND company_id = ?`,
-      args: [paymentId, req.user.companyId]
-    });
-
     const fRs = await client.execute({
       sql: `SELECT * FROM ${table} WHERE id = ? AND company_id = ?`,
       args: [faturaId, req.user.companyId]
@@ -190,8 +174,8 @@ export async function deleteFaturaOdeme(req, res) {
     const totalInvoiceAmount = parseFloat(fatura?.alinan_ucret || fatura?.toplam_tutar || 0);
 
     const sumRs = await client.execute({
-      sql: `SELECT COALESCE(SUM(tutar), 0) as total_odenen FROM fatura_tahsilatlar WHERE fatura_id = ? AND company_id = ?`,
-      args: [faturaId, req.user.companyId]
+      sql: `SELECT COALESCE(SUM(tutar), 0) as total_odenen FROM fatura_tahsilatlar WHERE fatura_id = ? AND company_id = ? AND id != ?`,
+      args: [faturaId, req.user.companyId, paymentId]
     });
     const totalOdenen = parseFloat(sumRs.rows[0]?.total_odenen || 0);
     const kalanTutar = Math.max(0, Math.round((totalInvoiceAmount - totalOdenen) * 100) / 100);
@@ -203,10 +187,33 @@ export async function deleteFaturaOdeme(req, res) {
       yeniDurum = 'kismi_odendi';
     }
 
-    await client.execute({
+    const batchStmts = [];
+    if (payment.cari_hareket_id) {
+      batchStmts.push({
+        sql: `DELETE FROM cari_hareketler WHERE id = ? AND company_id = ?`,
+        args: [payment.cari_hareket_id, req.user.companyId]
+      });
+    }
+    if (payment.banka_id && payment.banka_id !== 'nakit') {
+      const payAmt = parseFloat(payment.tutar) || 0;
+      const reverseDelta = type === 'satis' ? -payAmt : payAmt;
+      batchStmts.push({
+        sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+        args: [reverseDelta, payment.banka_id, req.user.companyId]
+      });
+    }
+
+    batchStmts.push({
+      sql: `DELETE FROM fatura_tahsilatlar WHERE id = ? AND company_id = ?`,
+      args: [paymentId, req.user.companyId]
+    });
+
+    batchStmts.push({
       sql: `UPDATE ${table} SET odenen_tutar = ?, kalan_tutar = ?, odeme_durumu = ? WHERE id = ? AND company_id = ?`,
       args: [totalOdenen, kalanTutar, yeniDurum, faturaId, req.user.companyId]
     });
+
+    await client.batch(batchStmts, 'write');
 
     res.json({
       success: true,
@@ -313,37 +320,42 @@ export async function importSatis(req, res) {
     const faturaTipiVal = faturaTipi || (isIade ? 'IADE' : 'SATIS');
     const isIadeInv = Boolean(isIade || faturaTipiVal === 'IADE');
     const paraBirimiVal = paraBirimi || (currencyCode && currencyCode !== 'TRY' ? currencyCode : 'TRY');
-    const dovizKuruVal = Number(dovizKuru) || 1;
+    const dovizKuruVal = paraBirimiVal !== 'TRY' ? Number(dovizKuru) : (Number(dovizKuru) || 1);
+    if (paraBirimiVal !== 'TRY' && (!Number.isFinite(dovizKuruVal) || dovizKuruVal <= 0)) {
+      return res.status(400).json({ success: false, message: 'Dövizli faturada geçerli ve pozitif bir döviz kuru zorunludur.' });
+    }
     const dovizTutariVal = dovizTutari !== undefined && dovizTutari !== null ? Number(dovizTutari) : null;
 
     const customerAddr = invoice.customer?.address || invoice.adres || null;
 
-    await client.execute({
-      sql: `INSERT INTO satis_faturalari 
-        (id, fatura_no, fatura_tarihi, ad, tc_vkn, adres,
-         alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
-         stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
-         odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, aciklama, olusturma_tarihi, company_id, gib_uuid,
-         kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, vergi_detay_json,
-         fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'odenmedi',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      args: [
-        id, faturaNo, islemTarihi, senderName || 'Bilinmiyor', senderVkn || '', customerAddr,
-        Number(payableAmount) || 0, kdvOranVal, kdvVal, Number(matrah) || 0, String(tevkifatOrani || '0'), Number(tevkifatTutari) || 0,
-        String(stopajOrani || '0'), Number(stopajTutari) || 0, muhasebeKodu || null, pdfDosyaBase64, pdfDosyaAdi,
-        null, Number(payableAmount) || 0, finalCariId, null, faturaAciklama || '', new Date().toISOString().split('T')[0], req.user.companyId, uuid || null,
-        Number(kdv1) || (kdvOranVal === 1 ? kdvVal : 0),
-        Number(kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0),
-        Number(kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0),
-        Number(oivTutari) || 0, Number(otvTutari) || 0, Number(konaklamaVergisi) || 0,
-        typeof vergiDetayJson === 'string' ? vergiDetayJson : null,
-        faturaTipiVal, paraBirimiVal, dovizKuruVal, dovizTutariVal
-      ]
-    });
+    const importSatisBatch = [
+      {
+        sql: `INSERT INTO satis_faturalari 
+          (id, fatura_no, fatura_tarihi, ad, tc_vkn, adres,
+           alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
+           stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
+           odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, cari_id, vade_tarihi, aciklama, olusturma_tarihi, company_id, gib_uuid,
+           kdv1, kdv10, kdv20, oiv_tutari, otv_tutari, konaklama_vergisi, vergi_detay_json,
+           fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'odenmedi',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [
+          id, faturaNo, islemTarihi, senderName || 'Bilinmiyor', senderVkn || '', customerAddr,
+          Number(payableAmount) || 0, kdvOranVal, kdvVal, Number(matrah) || 0, String(tevkifatOrani || '0'), Number(tevkifatTutari) || 0,
+          String(stopajOrani || '0'), Number(stopajTutari) || 0, muhasebeKodu || null, pdfDosyaBase64, pdfDosyaAdi,
+          null, Number(payableAmount) || 0, finalCariId, null, faturaAciklama || '', new Date().toISOString().split('T')[0], req.user.companyId, uuid || null,
+          Number(kdv1) || (kdvOranVal === 1 ? kdvVal : 0),
+          Number(kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0),
+          Number(kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0),
+          Number(oivTutari) || 0, Number(otvTutari) || 0, Number(konaklamaVergisi) || 0,
+          typeof vergiDetayJson === 'string' ? vergiDetayJson : null,
+          faturaTipiVal, paraBirimiVal, dovizKuruVal, dovizTutariVal
+        ]
+      }
+    ];
 
     if (finalCariId) {
       const cariHareketId = 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
-      await client.execute({
+      importSatisBatch.push({
         sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,olusturma_tarihi,company_id,doviz_turu,doviz_tutar,doviz_kuru) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         args: [
           cariHareketId, finalCariId, islemTarihi, isIadeInv ? 'satis_iade' : 'satis_faturasi', Number(payableAmount) || 0,
@@ -352,6 +364,7 @@ export async function importSatis(req, res) {
         ]
       });
     }
+    await client.batch(importSatisBatch, 'write');
 
     // Entegratörden (eLogo / Uyumsoft) içe aktarılan giden satış faturalarının stok kalemlerini otomatik düş (veya iadeyse geri al)
     const itemsToSync = Array.isArray(invoice.items) && invoice.items.length > 0
@@ -444,33 +457,41 @@ export async function bulkImportSatis(req, res) {
       const id = uuidv4();
       const islemTarihi = inv.issueDate || inv.faturaTarihi || new Date().toISOString().split('T')[0];
       const payableAmount = parseFloat(inv.payableAmount || inv.toplamTutar || inv.alinanUcret) || 0;
-      const matrah = parseFloat(inv.matrah) || (payableAmount - (parseFloat(inv.kdvTutari) || 0));
       const kdvTutari = parseFloat(inv.kdvTutari || inv.taxTotal) || 0;
-      const kdvOrani = parseFloat(inv.kdvOrani) || (matrah > 0 && kdvTutari > 0 ? Math.round((kdvTutari / matrah) * 100) : 20);
       const stopajTutari = parseFloat(inv.stopajTutari) || 0;
       const stopajOrani = parseFloat(inv.stopajOrani) || 0;
       const tevkifatTutari = parseFloat(inv.tevkifatTutari) || 0;
       const tevkifatOrani = parseFloat(inv.tevkifatOrani) || 0;
+      const parsedMatrah = inv.matrah !== undefined && inv.matrah !== null && inv.matrah !== '' ? parseFloat(inv.matrah) : NaN;
+      const matrah = Number.isFinite(parsedMatrah)
+        ? parsedMatrah
+        : Math.max(0, Math.round((payableAmount + tevkifatTutari + stopajTutari - kdvTutari) * 100) / 100);
+      const parsedKdvOrani = inv.kdvOrani !== undefined && inv.kdvOrani !== null && inv.kdvOrani !== '' ? parseFloat(inv.kdvOrani) : NaN;
+      const kdvOrani = Number.isFinite(parsedKdvOrani)
+        ? parsedKdvOrani
+        : (matrah > 0 && kdvTutari > 0 ? Math.round((kdvTutari / matrah) * 100) : (kdvTutari === 0 ? 0 : 20));
       const aciklama = inv.faturaAciklama || inv.aciklama || 'Excel / CSV Satış Belgesi';
 
-      await client.execute({
-        sql: `INSERT INTO satis_faturalari 
-          (id, fatura_no, fatura_tarihi, ad, tc_vkn, 
-           alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
-           stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
-           odeme_tarihi, odeme_durumu, cari_id, vade_tarihi, aciklama, olusturma_tarihi, company_id, gib_uuid) 
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        args: [
-          id, faturaNo || 'BELGE-' + Date.now(), islemTarihi, unvan, vkn,
-          payableAmount, kdvOrani, kdvTutari, matrah, tevkifatOrani, tevkifatTutari,
-          stopajOrani, stopajTutari, inv.muhasebeKodu || null, null, null,
-          null, 'odenmedi', cariId, null, aciklama, new Date().toISOString(), companyId, uuid || null
-        ]
-      });
+      const bulkBatch = [
+        {
+          sql: `INSERT INTO satis_faturalari 
+            (id, fatura_no, fatura_tarihi, ad, tc_vkn, 
+             alinan_ucret, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
+             stopaj_orani, stopaj_tutari, muhasebe_kodu, pdf_dosya, pdf_dosya_adi, 
+             odeme_tarihi, odeme_durumu, cari_id, vade_tarihi, aciklama, olusturma_tarihi, company_id, gib_uuid) 
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          args: [
+            id, faturaNo || 'BELGE-' + Date.now(), islemTarihi, unvan, vkn,
+            payableAmount, kdvOrani, kdvTutari, matrah, tevkifatOrani, tevkifatTutari,
+            stopajOrani, stopajTutari, inv.muhasebeKodu || null, null, null,
+            null, 'odenmedi', cariId, null, aciklama, new Date().toISOString(), companyId, uuid || null
+          ]
+        }
+      ];
 
       if (cariId) {
         const cariHareketId = 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
-        await client.execute({
+        bulkBatch.push({
           sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,olusturma_tarihi,company_id) VALUES (?,?,?,?,?,?,?,?,?)',
           args: [
             cariHareketId, cariId, islemTarihi, 'satis_faturasi', payableAmount,
@@ -478,6 +499,7 @@ export async function bulkImportSatis(req, res) {
           ]
         });
       }
+      await client.batch(bulkBatch, 'write');
 
       const bulkItems = Array.isArray(inv.items) && inv.items.length > 0
         ? inv.items
@@ -629,40 +651,46 @@ export async function importFromLogo(req, res) {
     const faturaTipiVal = faturaTipi || (isIade ? 'IADE' : 'SATIS');
     const isIadeInv = Boolean(isIade || faturaTipiVal === 'IADE');
     const paraBirimiVal = paraBirimi || (currencyCode && currencyCode !== 'TRY' ? currencyCode : 'TRY');
-    const dovizKuruVal = Number(dovizKuru) || 1;
+    const dovizKuruVal = paraBirimiVal !== 'TRY' ? Number(dovizKuru) : (Number(dovizKuru) || 1);
+    if (paraBirimiVal !== 'TRY' && (!Number.isFinite(dovizKuruVal) || dovizKuruVal <= 0)) {
+      return res.status(400).json({ success: false, message: 'Dövizli faturada geçerli ve pozitif bir döviz kuru zorunludur.' });
+    }
     const dovizTutariVal = dovizTutari !== undefined && dovizTutari !== null ? Number(dovizTutari) : null;
     const payableVal = Number(payableAmount) || 0;
-    const matrahVal = Number(matrah) || Math.max(0, Math.round((payableVal + (Number(tevkifatTutari) || 0) + (Number(stopajTutari) || 0) - kdvVal - (Number(oivTutari) || 0)) * 100) / 100);
+    const effectiveEkVergi = (Number(oivTutari) || 0) + (Number(otvTutari) || 0) + (Number(konaklamaVergisi) || 0);
+    const matrahVal = Number(matrah) || Math.max(0, Math.round((payableVal + (Number(tevkifatTutari) || 0) + (Number(stopajTutari) || 0) - kdvVal - effectiveEkVergi) * 100) / 100);
 
-    await client.execute({
-      sql: `INSERT INTO alis_faturalari 
-        (id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi, 
-         toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
-         stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
-         odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, 
-         aciklama, olusturma_tarihi, company_id, gib_uuid, kdv1, kdv10, kdv20, oiv_tutari,
-         otv_tutari, konaklama_vergisi, vergi_detay_json, fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'odenmedi', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [
-        id, faturaNo, islemTarihi, senderName, senderVkn, faturaAciklama || cleanAciklama,
-        payableVal, kdvOranVal, kdvVal, matrahVal, String(tevkifatOrani || '0'), Number(tevkifatTutari) || 0,
-        String(stopajOrani || '0'), Number(stopajTutari) || 0, finalMuhasebeKodu, null, pdfDosyaBase64, pdfDosyaAdi,
-        null, payableVal, null, null, finalCariId, null,
-        cleanAciklama, new Date().toISOString().split('T')[0], req.user.companyId, uuid || null,
-        Number(kdv1) || (kdvOranVal === 1 ? kdvVal : 0),
-        Number(kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0),
-        Number(kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0),
-        Number(oivTutari) || 0,
-        Number(otvTutari) || 0,
-        Number(konaklamaVergisi) || 0,
-        typeof vergiDetayJson === 'string' ? vergiDetayJson : null,
-        faturaTipiVal, paraBirimiVal, dovizKuruVal, dovizTutariVal
-      ]
-    });
+    const importLogoBatch = [
+      {
+        sql: `INSERT INTO alis_faturalari 
+          (id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi, 
+           toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari, 
+           stopaj_orani, stopaj_tutari, muhasebe_kodu, karsi_hesap_kodu, pdf_dosya, pdf_dosya_adi, 
+           odeme_tarihi, odeme_durumu, odenen_tutar, kalan_tutar, odeme_dekontu, odeme_dekontu_adi, cari_id, vade_tarihi, 
+           aciklama, olusturma_tarihi, company_id, gib_uuid, kdv1, kdv10, kdv20, oiv_tutari,
+           otv_tutari, konaklama_vergisi, vergi_detay_json, fatura_tipi, para_birimi, doviz_kuru, doviz_tutari) 
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'odenmedi', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          id, faturaNo, islemTarihi, senderName, senderVkn, faturaAciklama || cleanAciklama,
+          payableVal, kdvOranVal, kdvVal, matrahVal, String(tevkifatOrani || '0'), Number(tevkifatTutari) || 0,
+          String(stopajOrani || '0'), Number(stopajTutari) || 0, finalMuhasebeKodu, null, pdfDosyaBase64, pdfDosyaAdi,
+          null, payableVal, null, null, finalCariId, null,
+          cleanAciklama, new Date().toISOString().split('T')[0], req.user.companyId, uuid || null,
+          Number(kdv1) || (kdvOranVal === 1 ? kdvVal : 0),
+          Number(kdv10) || (kdvOranVal === 10 || kdvOranVal === 8 ? kdvVal : 0),
+          Number(kdv20) || (kdvOranVal === 20 || kdvOranVal === 18 ? kdvVal : 0),
+          Number(oivTutari) || 0,
+          Number(otvTutari) || 0,
+          Number(konaklamaVergisi) || 0,
+          typeof vergiDetayJson === 'string' ? vergiDetayJson : null,
+          faturaTipiVal, paraBirimiVal, dovizKuruVal, dovizTutariVal
+        ]
+      }
+    ];
 
     if (finalCariId) {
       const cariHareketId = 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
-      await client.execute({
+      importLogoBatch.push({
         sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,olusturma_tarihi,company_id,doviz_turu,doviz_tutar,doviz_kuru) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         args: [
           cariHareketId, finalCariId, islemTarihi, isIadeInv ? 'alis_iade' : 'alis_faturasi', payableVal,
@@ -671,6 +699,7 @@ export async function importFromLogo(req, res) {
         ]
       });
     }
+    await client.batch(importLogoBatch, 'write');
 
     // Otomatik Stok Hareketi — Yalnızca 150/153 stok hesapları ve KDV hariç net birim maliyetle!
     if (stockSyncService.isStockAccount(finalMuhasebeKodu)) {
@@ -1154,36 +1183,46 @@ export async function updateSatisFatura(req, res) {
       nextOdemeDurumu = nextKalan <= 0.005 ? 'odendi' : 'kismi_odendi';
     }
 
-    await client.execute({
-      sql: `UPDATE satis_faturalari SET
-        fatura_no=?, odeme_tarihi=?, odeme_durumu=?, odenen_tutar=?, kalan_tutar=?,
-        odeme_dekontu=?, odeme_dekontu_adi=?, pdf_dosya=?, pdf_dosya_adi=?,
-        muhasebe_kodu=?, karsi_hesap_kodu=?, cari_id=?, tc_vkn=?, ad=?, soyad=?, adres=?, aciklama=?,
-        urun_id=?, depo_id=?, gib_uuid=?, kdv_orani=?, alinan_ucret=?, matrah=?, kdv_tutari=?,
-        kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?,
-        tevkifat_orani=?, tevkifat_tutari=?, stopaj_orani=?, stopaj_tutari=?,
-        fatura_tarihi=?, vade_tarihi=?, tevkifat_kodu=?, stopaj_kodu=?,
-        fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?, iade_edilen_fatura_id=?
-      WHERE id=? AND company_id = ?`,
-      args: [
-        nextFaturaNo, pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
-        dekontPath, pick(f.odemeDekontuAdi, ex.odeme_dekontu_adi), pdfPath, pick(f.pdfDosyaAdi, ex.pdf_dosya_adi),
-        pick(f.muhasebeKodu, ex.muhasebe_kodu), pick(f.karsiHesapKodu, ex.karsi_hesap_kodu), nextCariId,
-        pick(f.tcVkn, ex.tc_vkn), pick(f.ad, ex.ad), pick(f.soyad, ex.soyad), pick(f.adres, ex.adres), pick(f.aciklama, ex.aciklama),
-        pick(f.urunId, ex.urun_id), pick(f.depoId, ex.depo_id), pick(f.gibUuid, ex.gib_uuid),
-        pickNum(f.kdvOrani, ex.kdv_orani), nextAlinanUcret, pickNum(f.matrah, ex.matrah), pickNum(f.kdvTutari, ex.kdv_tutari),
-        pickNum(f.kdv1, ex.kdv1), pickNum(f.kdv10, ex.kdv10), pickNum(f.kdv20, ex.kdv20),
-        pickNum(f.oivTutari, ex.oiv_tutari), pickNum(f.otvTutari, ex.otv_tutari), pickNum(f.konaklamaVergisi, ex.konaklama_vergisi),
-        pick(f.tevkifatOrani, ex.tevkifat_orani), pickNum(f.tevkifatTutari, ex.tevkifat_tutari),
-        pick(f.stopajOrani, ex.stopaj_orani), pickNum(f.stopajTutari, ex.stopaj_tutari),
-        nextFaturaTarihi, pick(f.vadeTarihi, ex.vade_tarihi), pick(f.tevkifatKodu, ex.tevkifat_kodu), pick(f.stopajKodu, ex.stopaj_kodu),
-        nextFaturaTipi, pick(f.paraBirimi, ex.para_birimi) || 'TRY', pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1, pick(f.dovizTutari, ex.doviz_tutari),
-        pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
-        req.params.id, req.user.companyId
-      ]
-    });
+    const nextParaBirimiSatis = pick(f.paraBirimi, ex.para_birimi) || 'TRY';
+    const nextDovizKuruSatis = nextParaBirimiSatis !== 'TRY'
+      ? (f.dovizKuru !== undefined ? Number(f.dovizKuru) : Number(ex.doviz_kuru))
+      : (pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1);
+    if (nextParaBirimiSatis !== 'TRY' && (!Number.isFinite(nextDovizKuruSatis) || nextDovizKuruSatis <= 0)) {
+      return res.status(400).json({ success: false, message: 'Dövizli faturada geçerli ve pozitif bir döviz kuru zorunludur.' });
+    }
 
-    // Cari Hareketler Senkronizasyonu (Fatura tutarı, tarihi veya cari değiştiğinde cari defteri de güncelle)
+    const satisBatch = [
+      {
+        sql: `UPDATE satis_faturalari SET
+          fatura_no=?, odeme_tarihi=?, odeme_durumu=?, odenen_tutar=?, kalan_tutar=?,
+          odeme_dekontu=?, odeme_dekontu_adi=?, pdf_dosya=?, pdf_dosya_adi=?,
+          muhasebe_kodu=?, karsi_hesap_kodu=?, cari_id=?, tc_vkn=?, ad=?, soyad=?, adres=?, aciklama=?,
+          urun_id=?, depo_id=?, gib_uuid=?, kdv_orani=?, alinan_ucret=?, matrah=?, kdv_tutari=?,
+          kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?,
+          tevkifat_orani=?, tevkifat_tutari=?, stopaj_orani=?, stopaj_tutari=?,
+          fatura_tarihi=?, vade_tarihi=?, tevkifat_kodu=?, stopaj_kodu=?,
+          fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?, iade_edilen_fatura_id=?
+        WHERE id=? AND company_id = ?`,
+        args: [
+          nextFaturaNo, pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
+          dekontPath, pick(f.odemeDekontuAdi, ex.odeme_dekontu_adi), pdfPath, pick(f.pdfDosyaAdi, ex.pdf_dosya_adi),
+          pick(f.muhasebeKodu, ex.muhasebe_kodu), pick(f.karsiHesapKodu, ex.karsi_hesap_kodu), nextCariId,
+          pick(f.tcVkn, ex.tc_vkn), pick(f.ad, ex.ad), pick(f.soyad, ex.soyad), pick(f.adres, ex.adres), pick(f.aciklama, ex.aciklama),
+          pick(f.urunId, ex.urun_id), pick(f.depoId, ex.depo_id), pick(f.gibUuid, ex.gib_uuid),
+          pickNum(f.kdvOrani, ex.kdv_orani), nextAlinanUcret, pickNum(f.matrah, ex.matrah), pickNum(f.kdvTutari, ex.kdv_tutari),
+          pickNum(f.kdv1, ex.kdv1), pickNum(f.kdv10, ex.kdv10), pickNum(f.kdv20, ex.kdv20),
+          pickNum(f.oivTutari, ex.oiv_tutari), pickNum(f.otvTutari, ex.otv_tutari), pickNum(f.konaklamaVergisi, ex.konaklama_vergisi),
+          pick(f.tevkifatOrani, ex.tevkifat_orani), pickNum(f.tevkifatTutari, ex.tevkifat_tutari),
+          pick(f.stopajOrani, ex.stopaj_orani), pickNum(f.stopajTutari, ex.stopaj_tutari),
+          nextFaturaTarihi, pick(f.vadeTarihi, ex.vade_tarihi), pick(f.tevkifatKodu, ex.tevkifat_kodu), pick(f.stopajKodu, ex.stopaj_kodu),
+          nextFaturaTipi, nextParaBirimiSatis, nextDovizKuruSatis, pick(f.dovizTutari, ex.doviz_tutari),
+          pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
+          req.params.id, req.user.companyId
+        ]
+      }
+    ];
+
+    // Cari Hareketler Senkronizasyonu (Fatura tutarı, tarihi veya cari değiştiğinde cari defteri de atomik güncelle)
     const chTuru = isIadeInv ? 'satis_iade' : 'satis_faturasi';
     const exChRs = await client.execute({
       sql: `SELECT id FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu IN ('satis_faturasi', 'satis_iade') LIMIT 1`,
@@ -1193,13 +1232,13 @@ export async function updateSatisFatura(req, res) {
     if (nextCariId) {
       const chDesc = `Satış Faturası (${`${pick(f.ad, ex.ad) || ''} ${pick(f.soyad, ex.soyad) || ''}`.trim() || nextFaturaNo || ''})`;
       if (exChRs.rows.length > 0) {
-        await client.execute({
+        satisBatch.push({
           sql: 'UPDATE cari_hareketler SET cari_id = ?, tarih = ?, islem_turu = ?, tutar = ?, aciklama = ? WHERE id = ? AND company_id = ?',
           args: [nextCariId, nextFaturaTarihi, chTuru, nextAlinanUcret, chDesc, exChRs.rows[0].id, req.user.companyId]
         });
       } else {
         const chId = 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
-        await client.execute({
+        satisBatch.push({
           sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?,?,?,?,?,?,?,?,?)',
           args: [chId, nextCariId, nextFaturaTarihi, chTuru, nextAlinanUcret, chDesc, req.params.id, new Date().toISOString().split('T')[0], req.user.companyId]
         });
@@ -1213,24 +1252,26 @@ export async function updateSatisFatura(req, res) {
         });
         if (nextOdemeDurumu === 'odendi' && quickPayRs.rows.length === 0) {
           const qpId = 'ch_qp_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
-          await client.execute({
+          satisBatch.push({
             sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi)
                   VALUES (?, ?, ?, ?, 'tahsilat', ?, ?, ?, ?)`,
             args: [qpId, req.user.companyId, nextCariId, pick(f.odemeTarihi, ex.odeme_tarihi) || nextFaturaTarihi, nextAlinanUcret, `${nextFaturaNo || ''} nolu fatura tahsilatı`, req.params.id, new Date().toISOString().split('T')[0]]
           });
         } else if (nextOdemeDurumu === 'odenmedi' && quickPayRs.rows.length > 0) {
-          await client.execute({
+          satisBatch.push({
             sql: `DELETE FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu = 'tahsilat'`,
             args: [req.params.id, req.user.companyId]
           });
         }
       }
     } else if (exChRs.rows.length > 0) {
-      await client.execute({
+      satisBatch.push({
         sql: `DELETE FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu IN ('satis_faturasi', 'satis_iade')`,
         args: [req.params.id, req.user.companyId]
       });
     }
+
+    await client.batch(satisBatch, 'write');
 
     if (f.stokKalemleri !== undefined || f.urunId !== undefined) {
       const stokKalemleri = f.stokKalemleri || [];
@@ -1617,39 +1658,49 @@ export async function updateAlisFatura(req, res) {
       nextOdemeDurumu = nextKalan <= 0.005 ? 'odendi' : 'kismi_odendi';
     }
 
-    await client.execute({
-      sql: `UPDATE alis_faturalari SET
-        odeme_tarihi=?, odeme_durumu=?, odenen_tutar=?, kalan_tutar=?,
-        odeme_dekontu=?, odeme_dekontu_adi=?, pdf_dosya=?, pdf_dosya_adi=?,
-        vehicle_plate=?, cari_id=?, urun_id=?, depo_id=?,
-        fatura_no=?, fatura_tarihi=?, tedarikci_adi=?, tedarikci_vkn=?, mal_hizmet_adi=?,
-        toplam_tutar=?, kdv_orani=?, kdv_tutari=?, matrah=?,
-        tevkifat_orani=?, tevkifat_tutari=?, stopaj_orani=?, stopaj_tutari=?,
-        kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?, vergi_detay_json=?,
-        fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?,
-        muhasebe_kodu=?, karsi_hesap_kodu=?, kdv_hesap_kodu=?,
-        aciklama=?, vade_tarihi=?, mahsup_satirlari=?, has_kkeg=?, iade_edilen_fatura_id=?
-      WHERE id=? AND company_id = ?`,
-      args: [
-        pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
-        dekontPath, pick(f.odemeDekontuAdi, ex.odeme_dekontu_adi), pdfPath, pick(f.pdfDosyaAdi, ex.pdf_dosya_adi),
-        pick(f.vehiclePlate, ex.vehicle_plate), nextCariId, pick(f.urunId, ex.urun_id), pick(f.depoId, ex.depo_id),
-        nextFaturaNo, nextFaturaTarihi, nextTedarikciAdi, pick(f.tedarikciVkn, ex.tedarikci_vkn), pick(f.malHizmetAdi, ex.mal_hizmet_adi),
-        nextToplamTutar, pickNum(f.kdvOrani, ex.kdv_orani), pickNum(f.kdvTutari, ex.kdv_tutari), pickNum(f.matrah, ex.matrah),
-        pick(f.tevkifatOrani, ex.tevkifat_orani), pickNum(f.tevkifatTutari, ex.tevkifat_tutari),
-        pick(f.stopajOrani, ex.stopaj_orani), pickNum(f.stopajTutari, ex.stopaj_tutari),
-        pickNum(f.kdv1, ex.kdv1), pickNum(f.kdv10, ex.kdv10), pickNum(f.kdv20, ex.kdv20),
-        pickNum(f.oivTutari, ex.oiv_tutari), pickNum(f.otvTutari, ex.otv_tutari), pickNum(f.konaklamaVergisi, ex.konaklama_vergisi),
-        f.vergiDetayJson !== undefined ? f.vergiDetayJson : ex.vergi_detay_json,
-        nextFaturaTipi, pick(f.paraBirimi, ex.para_birimi) || 'TRY', pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1, pick(f.dovizTutari, ex.doviz_tutari),
-        nextMuhasebeKodu, pick(f.karsiHesapKodu, ex.karsi_hesap_kodu), pick(f.kdvHesapKodu, ex.kdv_hesap_kodu),
-        pick(f.aciklama, ex.aciklama), pick(f.vadeTarihi, ex.vade_tarihi), mahsupJson, hasKkegVal,
-        pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
-        req.params.id, req.user.companyId
-      ]
-    });
+    const nextParaBirimiAlis = pick(f.paraBirimi, ex.para_birimi) || 'TRY';
+    const nextDovizKuruAlis = nextParaBirimiAlis !== 'TRY'
+      ? (f.dovizKuru !== undefined ? Number(f.dovizKuru) : Number(ex.doviz_kuru))
+      : (pickNum(f.dovizKuru, ex.doviz_kuru || 1) || 1);
+    if (nextParaBirimiAlis !== 'TRY' && (!Number.isFinite(nextDovizKuruAlis) || nextDovizKuruAlis <= 0)) {
+      return res.status(400).json({ success: false, message: 'Dövizli faturada geçerli ve pozitif bir döviz kuru zorunludur.' });
+    }
 
-    // Cari Hareketler Senkronizasyonu
+    const alisBatch = [
+      {
+        sql: `UPDATE alis_faturalari SET
+          odeme_tarihi=?, odeme_durumu=?, odenen_tutar=?, kalan_tutar=?,
+          odeme_dekontu=?, odeme_dekontu_adi=?, pdf_dosya=?, pdf_dosya_adi=?,
+          vehicle_plate=?, cari_id=?, urun_id=?, depo_id=?,
+          fatura_no=?, fatura_tarihi=?, tedarikci_adi=?, tedarikci_vkn=?, mal_hizmet_adi=?,
+          toplam_tutar=?, kdv_orani=?, kdv_tutari=?, matrah=?,
+          tevkifat_orani=?, tevkifat_tutari=?, stopaj_orani=?, stopaj_tutari=?,
+          kdv1=?, kdv10=?, kdv20=?, oiv_tutari=?, otv_tutari=?, konaklama_vergisi=?, vergi_detay_json=?,
+          fatura_tipi=?, para_birimi=?, doviz_kuru=?, doviz_tutari=?,
+          muhasebe_kodu=?, karsi_hesap_kodu=?, kdv_hesap_kodu=?,
+          aciklama=?, vade_tarihi=?, mahsup_satirlari=?, has_kkeg=?, iade_edilen_fatura_id=?
+        WHERE id=? AND company_id = ?`,
+        args: [
+          pick(f.odemeTarihi, ex.odeme_tarihi), nextOdemeDurumu, nextOdenen, nextKalan,
+          dekontPath, pick(f.odemeDekontuAdi, ex.odeme_dekontu_adi), pdfPath, pick(f.pdfDosyaAdi, ex.pdf_dosya_adi),
+          pick(f.vehiclePlate, ex.vehicle_plate), nextCariId, pick(f.urunId, ex.urun_id), pick(f.depoId, ex.depo_id),
+          nextFaturaNo, nextFaturaTarihi, nextTedarikciAdi, pick(f.tedarikciVkn, ex.tedarikci_vkn), pick(f.malHizmetAdi, ex.mal_hizmet_adi),
+          nextToplamTutar, pickNum(f.kdvOrani, ex.kdv_orani), pickNum(f.kdvTutari, ex.kdv_tutari), pickNum(f.matrah, ex.matrah),
+          pick(f.tevkifatOrani, ex.tevkifat_orani), pickNum(f.tevkifatTutari, ex.tevkifat_tutari),
+          pick(f.stopajOrani, ex.stopaj_orani), pickNum(f.stopajTutari, ex.stopaj_tutari),
+          pickNum(f.kdv1, ex.kdv1), pickNum(f.kdv10, ex.kdv10), pickNum(f.kdv20, ex.kdv20),
+          pickNum(f.oivTutari, ex.oiv_tutari), pickNum(f.otvTutari, ex.otv_tutari), pickNum(f.konaklamaVergisi, ex.konaklama_vergisi),
+          f.vergiDetayJson !== undefined ? f.vergiDetayJson : ex.vergi_detay_json,
+          nextFaturaTipi, nextParaBirimiAlis, nextDovizKuruAlis, pick(f.dovizTutari, ex.doviz_tutari),
+          nextMuhasebeKodu, pick(f.karsiHesapKodu, ex.karsi_hesap_kodu), pick(f.kdvHesapKodu, ex.kdv_hesap_kodu),
+          pick(f.aciklama, ex.aciklama), pick(f.vadeTarihi, ex.vade_tarihi), mahsupJson, hasKkegVal,
+          pick(f.iadeEdilenFaturaId, ex.iade_edilen_fatura_id),
+          req.params.id, req.user.companyId
+        ]
+      }
+    ];
+
+    // Cari Hareketler Senkronizasyonu (Atomik batch)
     const chTuru = isIadeInv ? 'alis_iade' : 'alis_faturasi';
     const exChRs = await client.execute({
       sql: `SELECT id FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu IN ('alis_faturasi', 'alis_iade') LIMIT 1`,
@@ -1659,13 +1710,13 @@ export async function updateAlisFatura(req, res) {
     if (nextCariId) {
       const chDesc = `Alış Faturası (${nextTedarikciAdi || nextFaturaNo || ''})`;
       if (exChRs.rows.length > 0) {
-        await client.execute({
+        alisBatch.push({
           sql: 'UPDATE cari_hareketler SET cari_id = ?, tarih = ?, islem_turu = ?, tutar = ?, aciklama = ? WHERE id = ? AND company_id = ?',
           args: [nextCariId, nextFaturaTarihi, chTuru, nextToplamTutar, chDesc, exChRs.rows[0].id, req.user.companyId]
         });
       } else {
         const chId = 'ch' + Date.now().toString() + Math.random().toString(36).substr(2, 5);
-        await client.execute({
+        alisBatch.push({
           sql: 'INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id) VALUES (?,?,?,?,?,?,?,?,?)',
           args: [chId, nextCariId, nextFaturaTarihi, chTuru, nextToplamTutar, chDesc, req.params.id, new Date().toISOString().split('T')[0], req.user.companyId]
         });
@@ -1678,24 +1729,26 @@ export async function updateAlisFatura(req, res) {
         });
         if (nextOdemeDurumu === 'odendi' && quickPayRs.rows.length === 0) {
           const qpId = 'ch_qp_' + Date.now().toString() + Math.random().toString(36).substr(2, 4);
-          await client.execute({
+          alisBatch.push({
             sql: `INSERT INTO cari_hareketler (id, company_id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi)
                   VALUES (?, ?, ?, ?, 'odeme', ?, ?, ?, ?)`,
             args: [qpId, req.user.companyId, nextCariId, pick(f.odemeTarihi, ex.odeme_tarihi) || nextFaturaTarihi, nextToplamTutar, `${nextFaturaNo || ''} nolu fatura ödemesi`, req.params.id, new Date().toISOString().split('T')[0]]
           });
         } else if (nextOdemeDurumu === 'odenmedi' && quickPayRs.rows.length > 0) {
-          await client.execute({
+          alisBatch.push({
             sql: `DELETE FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu = 'odeme'`,
             args: [req.params.id, req.user.companyId]
           });
         }
       }
     } else if (exChRs.rows.length > 0) {
-      await client.execute({
+      alisBatch.push({
         sql: `DELETE FROM cari_hareketler WHERE bagli_fatura_id = ? AND company_id = ? AND islem_turu IN ('alis_faturasi', 'alis_iade')`,
         args: [req.params.id, req.user.companyId]
       });
     }
+
+    await client.batch(alisBatch, 'write');
 
     if (f.stokKalemleri !== undefined || f.urunId !== undefined || f.muhasebeKodu !== undefined) {
       const stokKalemleriAlis = f.stokKalemleri || [];

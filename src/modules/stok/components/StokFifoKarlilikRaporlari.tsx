@@ -226,7 +226,7 @@ export const StokFifoKarlilikRaporlari: React.FC = () => {
   };
 
   const handleMergeDuplicate = async (group: any) => {
-    const items = group.urunler || [];
+    const items = group.products || [];
     if (items.length < 2) return;
     const target = items[0];
     const sources = items.slice(1).map((u: any) => u.id);
@@ -1004,7 +1004,7 @@ export const StokFifoKarlilikRaporlari: React.FC = () => {
                   mukerrerler.map((g, i) => (
                     <div key={i} className="border rounded-xl p-2.5 flex items-center justify-between text-xs">
                       <div>
-                        <strong>{g.normalizedKey}</strong> ({g.urunler?.length} kart)
+                        <strong>{g.key}</strong> ({g.products?.length} kart)
                       </div>
                       <Button size="sm" variant="outline" onClick={() => handleMergeDuplicate(g)} className="h-7 text-xs">
                         Tek Kartta Birleştir
@@ -1042,7 +1042,7 @@ export const StokFifoKarlilikRaporlari: React.FC = () => {
                     <div>
                       Mod: <strong>{migrationReport.dryRun ? 'Dry-Run (Salt Okunur Kontrol)' : 'Canlı Geçiş Uygulandı'}</strong>
                     </div>
-                    <div>İncelenen Ürün: <strong>{migrationReport.totalProducts}</strong></div>
+                    <div>İncelenen Ürün: <strong>{migrationReport.totalProductsProcessed}</strong></div>
                     <div>
                       Fiziksel Bakiye Tutarlılığı:{' '}
                       <strong className={migrationReport.balanceVerified ? 'text-emerald-700' : 'text-red-600'}>

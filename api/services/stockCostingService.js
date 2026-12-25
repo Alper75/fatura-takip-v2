@@ -275,12 +275,14 @@ class StockCostingService {
       for (const m of inbounds) {
         const isSalesReturn = Boolean(m.sf_tipi === 'IADE');
         const baseFromPrice = Number(m.birim_fiyat) || 0;
+        const landedExtra = extraLandedMap.get(m.id) || 0;
         const rawUnit = isSalesReturn
           ? 0
           : (baseFromPrice > 0
               ? baseFromPrice
-              : (m.birim_maliyet !== null && m.birim_maliyet !== undefined ? Number(m.birim_maliyet) : 0));
-        const landedExtra = extraLandedMap.get(m.id) || 0;
+              : (landedExtra > 0
+                  ? 0
+                  : (m.birim_maliyet !== null && m.birim_maliyet !== undefined ? Number(m.birim_maliyet) : 0)));
         const extraPerUnit = m.miktarNum > 0 ? landedExtra / m.miktarNum : 0;
 
         let unitCost = round4(Math.max(0, rawUnit + extraPerUnit));
@@ -339,6 +341,25 @@ class StockCostingService {
       const newAllocationsByOut = new Map();
       const outboundSummaryById = new Map();
       const outboundSummaryByFatura = new Map();
+      const recordOutboundSummaryByFatura = (faturaId, uId, qty, cost, status) => {
+        if (!faturaId) return;
+        const key = `${faturaId}::${uId}`;
+        const prev = outboundSummaryByFatura.get(key) || { totalQty: 0, totalCost: 0, unitCost: 0, status: 'KESIN' };
+        const totalQty = round6(prev.totalQty + qty);
+        const totalCost = round2(prev.totalCost + cost);
+        const unitCost = totalQty > 0 ? round4(totalCost / totalQty) : 0;
+        let mergedStatus = prev.status;
+        if (prev.totalQty <= EPS) {
+          mergedStatus = status;
+        } else if (status === 'BELIRSIZ' || prev.status === 'BELIRSIZ') {
+          mergedStatus = 'BELIRSIZ';
+        } else if (status === 'TAHMINI' || prev.status === 'TAHMINI') {
+          mergedStatus = 'TAHMINI';
+        } else if (status === 'MANUEL' || prev.status === 'MANUEL') {
+          mergedStatus = 'MANUEL';
+        }
+        outboundSummaryByFatura.set(key, { totalQty, totalCost, unitCost, status: mergedStatus });
+      };
       const inboundCostUpdates = [];
       const outboundCostUpdates = [];
       const deleteOutIds = [];
@@ -355,11 +376,19 @@ class StockCostingService {
 
           // A) Depolar arası TRANSFER_GIRIS: eşleşen TRANSFER_CIKIS'ın gerçekleşen maliyetini devral!
           if (mov.tip === 'TRANSFER_GIRIS') {
-            const pairedOut = outbounds.find((o) =>
-              o.tip === 'TRANSFER_CIKIS' &&
-              ((mov.bagli_hareket_id && o.id === mov.bagli_hareket_id) ||
-               (mov.referans_no && o.referans_no === mov.referans_no && o.dateKey === mov.dateKey))
-            );
+            let pairedOut = null;
+            if (mov.bagli_hareket_id) {
+              pairedOut = outbounds.find((o) => o.tip === 'TRANSFER_CIKIS' && o.id === mov.bagli_hareket_id) || null;
+            }
+            if (!pairedOut && mov.referans_no) {
+              pairedOut = outbounds.find((o) =>
+                o.tip === 'TRANSFER_CIKIS' &&
+                o.referans_no === mov.referans_no &&
+                o.dateKey === mov.dateKey &&
+                Math.abs(o.miktarNum - mov.miktarNum) <= EPS &&
+                o.depo_id !== mov.depo_id
+              ) || null;
+            }
             if (pairedOut && outboundSummaryById.has(pairedOut.id)) {
               const pSum = outboundSummaryById.get(pairedOut.id);
               lot.unitCost = pSum.unitCost;
@@ -373,8 +402,9 @@ class StockCostingService {
           // B) Satış İadesi (GIRIS + sf_tipi === 'IADE'): orijinal satışın maliyetiyle geri al (ASLA satış fiyatıyla değil!)
           if (lot.isSalesReturn) {
             let resolved = false;
-            if (lot.salesReturnRefFaturaId && outboundSummaryByFatura.has(lot.salesReturnRefFaturaId)) {
-              const orig = outboundSummaryByFatura.get(lot.salesReturnRefFaturaId);
+            const retKey = lot.salesReturnRefFaturaId ? `${lot.salesReturnRefFaturaId}::${urunId}` : null;
+            if (retKey && outboundSummaryByFatura.has(retKey)) {
+              const orig = outboundSummaryByFatura.get(retKey);
               lot.unitCost = orig.unitCost;
               lot.lotStatus = orig.status === 'BELIRSIZ' ? 'BELIRSIZ' : 'KESIN';
               resolved = true;
@@ -429,7 +459,7 @@ class StockCostingService {
             : (mov.maliyet_durumu || 'KESIN');
           const summary = { unitCost: uCost, totalCost, status };
           outboundSummaryById.set(mov.id, summary);
-          if (mov.bagli_fatura_id) outboundSummaryByFatura.set(mov.bagli_fatura_id, summary);
+          recordOutboundSummaryByFatura(mov.bagli_fatura_id, urunId, mov.miktarNum, totalCost, status);
           if (uCost > 0) runningExitCost = uCost;
           continue;
         }
@@ -537,7 +567,7 @@ class StockCostingService {
         newAllocationsByOut.set(mov.id, allocs);
         const summary = { unitCost, totalCost, status: outStatus };
         outboundSummaryById.set(mov.id, summary);
-        if (mov.bagli_fatura_id) outboundSummaryByFatura.set(mov.bagli_fatura_id, summary);
+        recordOutboundSummaryByFatura(mov.bagli_fatura_id, urunId, mov.miktarNum, totalCost, outStatus);
         if (unitCost > 0) runningExitCost = unitCost;
 
         // Eski kayıtlarda satis_birim_fiyat boşsa mevcut birim_fiyat'ı satış fiyatı olarak koru!
@@ -803,6 +833,8 @@ class StockCostingService {
         }
 
         // Seçilen her partinin gerçek kalan miktarını kontrol et (bu çıkışın kendi eski tüketimini hariç tutarak!)
+        const closedDate = forceClosedPeriod ? null : await this.getClosedPeriodDate(companyId);
+        const outDateKey = toDateKey(outMov.tarih);
         const newAllocRows = [];
         let totalCost = 0;
 
@@ -826,26 +858,42 @@ class StockCostingService {
           }
 
           const lotRs = await client.execute({
-            sql: `SELECT sh.*,
-                         COALESCE((
-                           SELECT SUM(t.miktar) FROM stok_lot_tahsisleri t
-                           WHERE t.company_id = sh.company_id AND t.giris_hareket_id = sh.id
-                             AND t.cikis_hareket_id != ? AND (t.iptal IS NULL OR t.iptal = 0)
-                             AND t.tahsis_tipi = 'MANUEL'
-                         ), 0) as baska_manuel_kullanilan
+            sql: `SELECT sh.*
                   FROM stok_hareketler sh
                   WHERE sh.id = ? AND sh.company_id = ? AND sh.urun_id = ?
                     AND sh.tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS')
                     AND (sh.iptal IS NULL OR sh.iptal = 0)
                   LIMIT 1`,
-            args: [cikisHareketId, sel.girisHareketId, companyId, outMov.urun_id]
+            args: [sel.girisHareketId, companyId, outMov.urun_id]
           });
           const lot = lotRs.rows[0];
           if (!lot) throw new Error(`Seçilen alış partisi (${sel.girisHareketId}) bulunamadı veya bu ürüne ait değil.`);
 
-          const maxAvailAfterOtherManuals = round6((Number(lot.miktar) || 0) - (Number(lot.baska_manuel_kullanilan) || 0));
-          if (qty > maxAvailAfterOtherManuals + 0.0001) {
-            throw new Error(`Seçilen partide yeterli miktar yok (Maksimum kullanılabilir: ${maxAvailAfterOtherManuals}).`);
+          const lotDateKey = toDateKey(lot.tarih);
+          if (lotDateKey > outDateKey) {
+            const err = new Error(`Gelecek tarihli alış partisi (${lotDateKey}) daha eski bir çıkış hareketine (${outDateKey}) tahsis edilemez.`);
+            err.statusCode = 400;
+            throw err;
+          }
+
+          // Başka çıkışların MANUEL tahsisleri ve kapalı dönemdeki OTOMATİK tahsisleri kilitli kabul edilir
+          const otherAllocRs = await client.execute({
+            sql: `SELECT t.miktar, t.tahsis_tipi, sh_out.tarih as cikis_tarih
+                  FROM stok_lot_tahsisleri t
+                  LEFT JOIN stok_hareketler sh_out ON sh_out.id = t.cikis_hareket_id AND sh_out.company_id = t.company_id
+                  WHERE t.company_id = ? AND t.giris_hareket_id = ?
+                    AND t.cikis_hareket_id != ? AND (t.iptal IS NULL OR t.iptal = 0)`,
+            args: [companyId, sel.girisHareketId, cikisHareketId]
+          });
+          const lockedUsedQty = round6(
+            otherAllocRs.rows
+              .filter((a) => a.tahsis_tipi === 'MANUEL' || (closedDate && a.cikis_tarih && toDateKey(a.cikis_tarih) <= closedDate))
+              .reduce((s, a) => s + (Number(a.miktar) || 0), 0)
+          );
+
+          const maxAvailAfterLocked = round6((Number(lot.miktar) || 0) - lockedUsedQty);
+          if (qty > maxAvailAfterLocked + 0.0001) {
+            throw new Error(`Seçilen partide yeterli miktar yok (Maksimum kullanılabilir: ${maxAvailAfterLocked}).`);
           }
 
           // Farklı depodaki bir parti seçildiyse: kullanıcı onayı olmadan başka depodan tüketme!

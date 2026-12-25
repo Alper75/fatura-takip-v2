@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import xlsx from 'xlsx';
 import { client } from '../db.js';
 import { authMiddleware, adminMiddleware, bcrypt } from '../auth.js';
@@ -130,7 +131,7 @@ router.post('/api/admin/personnel/bulk-upload', authMiddleware, adminMiddleware,
     res.status(500).json({ success: false, message: 'Excel işleme hatası: ' + error.message });
   } finally {
     if (req.file?.path) {
-      try { fs.unlinkSync(req.file.path); } catch {}
+      try { fs.unlinkSync(req.file.path); } catch { }
     }
   }
 });
@@ -241,10 +242,23 @@ router.put('/api/admin/leaves/:id', authMiddleware, adminMiddleware, async (req,
       : (leave.type === 'Unpaid' || leave.type === 'Unpaid Leave') ? 'Unpaid Leave' : 'Annual Leave';
 
     if (status === 'APPROVED' && leave.status !== 'APPROVED') {
-      // Yıllık izinden düş (sadece yıllık izin ise)
+      const batchStmts = [
+        {
+          sql: "UPDATE leaves SET status = 'APPROVED' WHERE id = ? AND company_id = ? AND status != 'APPROVED'",
+          args: [id, req.user.companyId]
+        }
+      ];
+
+      // Atomik kilit: başka eşzamanlı istek zaten onaylamadıysa yıllık izinden düş ve puantaja işle
+      const claimRs = await client.execute(batchStmts[0]);
+      if (!claimRs.rowsAffected) {
+        return res.json({ success: true, message: 'İzin talebi zaten onaylanmış.' });
+      }
+
+      const approveFollowup = [];
       if (isAnnualLeave) {
         const diffDays = calcLeaveDays(leave.start_date, leave.end_date);
-        await client.execute({
+        approveFollowup.push({
           sql: 'UPDATE personnel SET annual_leave_days = COALESCE(annual_leave_days, 0) - ? WHERE id = ? AND company_id = ?',
           args: [diffDays, leave.personnel_id, req.user.companyId]
         });
@@ -253,10 +267,9 @@ router.put('/api/admin/leaves/:id', authMiddleware, adminMiddleware, async (req,
       // PUANTAJA OTOMATİK İŞLE (kilitli günlere dokunma)
       const start = new Date(leave.start_date);
       const end = new Date(leave.end_date);
-      const ptStmts = [];
       for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
         const dateStr = d.toISOString().split('T')[0];
-        ptStmts.push({
+        approveFollowup.push({
           sql: `
             INSERT INTO pointage (personnel_id, date, status, overtime_hours, company_id)
             VALUES (?, ?, ?, 0, ?)
@@ -266,20 +279,30 @@ router.put('/api/admin/leaves/:id', authMiddleware, adminMiddleware, async (req,
           args: [leave.personnel_id, dateStr, ptStatus, req.user.companyId]
         });
       }
-      if (ptStmts.length > 0) await client.batch(ptStmts, 'write');
+      if (approveFollowup.length > 0) await client.batch(approveFollowup, 'write');
+      return res.json({ success: true, message: 'Talep güncellendi.' });
     } else if (leave.status === 'APPROVED' && status !== 'APPROVED') {
-      // Daha önce ONAYLANMIŞ bir izin sonradan REDDEDİLDİ / İPTAL edildiyse yıllık izin bakiyesini iade et ve puantajdaki otomatik izin günlerini temizle
+      const revertClaim = await client.execute({
+        sql: "UPDATE leaves SET status = ? WHERE id = ? AND company_id = ? AND status = 'APPROVED'",
+        args: [status, id, req.user.companyId]
+      });
+      if (!revertClaim.rowsAffected) {
+        return res.json({ success: true, message: 'İzin talebi zaten güncellenmiş.' });
+      }
+      const revertStmts = [];
       if (isAnnualLeave) {
         const diffDays = calcLeaveDays(leave.start_date, leave.end_date);
-        await client.execute({
+        revertStmts.push({
           sql: 'UPDATE personnel SET annual_leave_days = COALESCE(annual_leave_days, 0) + ? WHERE id = ? AND company_id = ?',
           args: [diffDays, leave.personnel_id, req.user.companyId]
         });
       }
-      await client.execute({
+      revertStmts.push({
         sql: 'DELETE FROM pointage WHERE personnel_id = ? AND company_id = ? AND date BETWEEN ? AND ? AND status = ? AND COALESCE(is_locked, 0) = 0',
         args: [leave.personnel_id, req.user.companyId, leave.start_date, leave.end_date, ptStatus]
       });
+      await client.batch(revertStmts, 'write');
+      return res.json({ success: true, message: 'Talep güncellendi.' });
     }
 
     await client.execute({
@@ -440,17 +463,25 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
   let { personnel_id, date, status, overtime_hours } = req.body;
   try {
     // Eğer personel kendisi giriyorsa, personnel_id'yi kendi id'si yap
-    if (req.user.role === 'personnel') {
+    const canManageAllPointage =
+      req.user.role === 'admin' ||
+      req.user.role === 'super_admin' ||
+      (req.user.permissions && req.user.permissions.personelIK === true);
+
+    if (req.user.role === 'personnel' || !canManageAllPointage) {
       const rsP = await client.execute({
         sql: 'SELECT id FROM personnel WHERE user_id = ? AND company_id = ?',
         args: [req.user.id, req.user.companyId]
       });
       if (!rsP.rows[0]) {
-        return res.status(404).json({ success: false, message: 'Personel kaydı bulunamadı.' });
+        return res.status(403).json({ success: false, message: 'Başka bir personelin puantajını değiştirme yetkiniz yok.' });
+      }
+      if (personnel_id && Number(personnel_id) !== Number(rsP.rows[0].id)) {
+        return res.status(403).json({ success: false, message: 'Başka bir personelin puantajını değiştirme yetkiniz yok.' });
       }
       personnel_id = rsP.rows[0].id;
     } else {
-      // Diğer tüm rollerde personnel_id'nin bu şirkete ait olduğunu doğrula (şirketler arası IDOR koruması)
+      // Admin / Super Admin / personelIK rollerinde personnel_id'nin bu şirkete ait olduğunu doğrula
       const rsOwner = await client.execute({
         sql: 'SELECT id FROM personnel WHERE id = ? AND company_id = ?',
         args: [personnel_id, req.user.companyId]
@@ -460,8 +491,8 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
       }
     }
 
-    // Kilit kontrolü (Personel ise)
-    if (req.user.role === 'personnel') {
+    // Kilit kontrolü (Yetkisiz / kendi puantajını giren kullanıcı ise)
+    if (!canManageAllPointage) {
       const rsEx = await client.execute({
         sql: 'SELECT is_locked FROM pointage WHERE personnel_id = ? AND date = ? AND company_id = ?',
         args: [personnel_id, date, req.user.companyId]
@@ -473,7 +504,7 @@ router.post('/api/pointage', authMiddleware, async (req, res) => {
     }
 
     // Admin üzerinden geliyorsa kilitleme yetkisi verelim
-    const isLocked = (req.user.role === 'admin' && req.body.is_locked) ? 1 : 0;
+    const isLocked = ((req.user.role === 'admin' || req.user.role === 'super_admin') && req.body.is_locked) ? 1 : 0;
 
     await client.execute({
       sql: `
@@ -636,7 +667,7 @@ router.post('/api/admin/pointage/bulk-upload', authMiddleware, adminMiddleware, 
     res.status(500).json({ success: false, message: error.message });
   } finally {
     if (req.file?.path) {
-      try { fs.unlinkSync(req.file.path); } catch {}
+      try { fs.unlinkSync(req.file.path); } catch { }
     }
   }
 });

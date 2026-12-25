@@ -64,38 +64,52 @@ router.post('/api/reconciliation/batch-close', authMiddleware, permissionMiddlew
       const totalCol = isSatis ? 'alinan_ucret' : 'toplam_tutar';
       const odemeTarihi = m.odemeTarihi || new Date().toISOString().split('T')[0];
 
+      // Mükerrer cari_hareket_id kontrolü
+      if (m.hareketId) {
+        const dupRs = await client.execute({
+          sql: `SELECT id FROM fatura_tahsilatlar WHERE company_id = ? AND cari_hareket_id = ? LIMIT 1`,
+          args: [req.user.companyId, m.hareketId]
+        });
+        if (dupRs.rows.length > 0) {
+          continue;
+        }
+      }
+
       // Mevcut fatura bilgilerini çek (Tam / Kısmi ödeme ve cari_id kontrolü için)
       const invRs = await client.execute({
         sql: `SELECT id, ${totalCol} as total_amount, COALESCE(odenen_tutar, 0) as odenen_tutar, cari_id, muhasebe_kodu FROM ${table} WHERE id = ? AND company_id = ?`,
         args: [m.faturaId, req.user.companyId]
       });
       const invRow = invRs.rows[0];
-      const totalAmount = Number(invRow?.total_amount) || 0;
-      const currentPaid = Number(invRow?.odenen_tutar) || 0;
+      if (!invRow) continue;
+
+      const totalAmount = Number(invRow.total_amount) || 0;
+      const currentPaid = Number(invRow.odenen_tutar) || 0;
       const paymentAmount = Number(m.tutar) > 0 ? Number(m.tutar) : Math.max(0, totalAmount - currentPaid);
 
       const newPaid = Math.min(totalAmount, Math.round((currentPaid + paymentAmount) * 100) / 100);
       const newRemaining = Math.max(0, Math.round((totalAmount - newPaid) * 100) / 100);
       const newStatus = newRemaining <= 0.005 ? 'odendi' : 'kismi_odendi';
 
-      // Faturayı ödendi / kısmi ödendi yap
-      await client.execute({
-        sql: `UPDATE ${table} SET odeme_durumu = ?, odeme_tarihi = ?, odenen_tutar = ?, kalan_tutar = ? WHERE id = ? AND company_id = ?`,
-        args: [newStatus, odemeTarihi, newPaid, newRemaining, m.faturaId, req.user.companyId]
-      });
+      const batchStmts = [
+        {
+          sql: `UPDATE ${table} SET odeme_durumu = ?, odeme_tarihi = ?, odenen_tutar = ?, kalan_tutar = ? WHERE id = ? AND company_id = ?`,
+          args: [newStatus, odemeTarihi, newPaid, newRemaining, m.faturaId, req.user.companyId]
+        }
+      ];
 
       // Banka hareketine bağlı fatura ID'sini ve eksikse cari_id'sini bağla
       if (m.hareketId) {
-        await client.execute({
+        batchStmts.push({
           sql: `UPDATE cari_hareketler SET bagli_fatura_id = ?, cari_id = COALESCE(NULLIF(cari_id, ''), ?) WHERE id = ? AND company_id = ?`,
-          args: [m.faturaId, invRow?.cari_id || null, m.hareketId, req.user.companyId]
-        }).catch(() => { });
+          args: [m.faturaId, invRow.cari_id || null, m.hareketId, req.user.companyId]
+        });
       }
 
       // Fatura tahsilat/ödeme geçmişine kaydet
       if (paymentAmount > 0) {
         const ftId = 'ft_rec_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        await client.execute({
+        batchStmts.push({
           sql: `INSERT INTO fatura_tahsilatlar (id, company_id, fatura_id, fatura_tipi, tarih, tutar, aciklama, cari_hareket_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
@@ -108,9 +122,10 @@ router.post('/api/reconciliation/batch-close', authMiddleware, permissionMiddlew
             newStatus === 'odendi' ? 'Otomatik Banka Eşleştirme (Tam Kapama)' : 'Otomatik Banka Eşleştirme (Kısmi Ödeme)',
             m.hareketId || null
           ]
-        }).catch(() => { });
+        });
       }
 
+      await client.batch(batchStmts, 'write');
       closedCount++;
     } catch (e) {
       console.warn(`[Reconciliation] Eşleşme kapatılamadı (${m.faturaId}):`, e.message);
@@ -365,10 +380,12 @@ router.post('/api/cari-hareketler', authMiddleware, anyCariOrBankPermission, asy
   try {
     const safeCariId = f.cariId || 'sistem';
     const safeBankaId = f.bankaId && f.bankaId !== 'nakit' ? f.bankaId : null;
-    await client.execute({
-      sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,banka_id,dekont_dosya,olusturma_tarihi,kategori_id,company_id,muhasebe_kodu,doviz_turu,doviz_tutar,doviz_kuru,islem_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      args: [n(f.id), safeCariId, n(f.tarih), n(f.islemTuru), n(f.tutar), n(f.aciklama), n(f.bagliFaturaId), safeBankaId, n(f.dekontDosya), n(f.olusturmaTarihi), n(f.kategoriId), req.user.companyId, n(f.muhasebeKodu), n(f.dovizTuru), n(f.dovizTutar), n(f.dovizKuru), n(f.islemHash)]
-    });
+    const stmts = [
+      {
+        sql: 'INSERT INTO cari_hareketler (id,cari_id,tarih,islem_turu,tutar,aciklama,bagli_fatura_id,banka_id,dekont_dosya,olusturma_tarihi,kategori_id,company_id,muhasebe_kodu,doviz_turu,doviz_tutar,doviz_kuru,islem_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        args: [n(f.id), safeCariId, n(f.tarih), n(f.islemTuru), n(f.tutar), n(f.aciklama), n(f.bagliFaturaId), safeBankaId, n(f.dekontDosya), n(f.olusturmaTarihi), n(f.kategoriId), req.user.companyId, n(f.muhasebeKodu), n(f.dovizTuru), n(f.dovizTutar), n(f.dovizKuru), n(f.islemHash)]
+      }
+    ];
 
     if (safeBankaId && (f.tutar || f.dovizTutar)) {
       const degisim = computeBankDelta({
@@ -379,12 +396,13 @@ router.post('/api/cari-hareketler', authMiddleware, anyCariOrBankPermission, asy
         aciklama: f.aciklama
       });
       if (degisim !== 0) {
-        await client.execute({
+        stmts.push({
           sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
           args: [degisim, safeBankaId, req.user.companyId]
         });
       }
     }
+    await client.batch(stmts, 'write');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -541,25 +559,6 @@ router.put('/api/cari-hareketler/:id', authMiddleware, anyCariOrBankPermission, 
       return res.status(404).json({ success: false, message: 'Cari hareket bulunamadı' });
     }
 
-    if (old.banka_id && old.tutar) {
-      const ArtisTurleri = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-      const AzalisTurleri = ['odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'];
-      let degisim = 0;
-      let amount = Number(old.doviz_tutar ? old.doviz_tutar : old.tutar) || 0;
-      if (ArtisTurleri.includes(old.islem_turu)) degisim = -amount;
-      else if (AzalisTurleri.includes(old.islem_turu)) degisim = amount;
-      else if (old.islem_turu === 'transfer') {
-        if ((old.aciklama || '').toUpperCase().includes('GELEN')) degisim = -amount;
-        else degisim = amount;
-      }
-      if (degisim !== 0) {
-        await client.execute({
-          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = guncel_bakiye + ? WHERE id = ? AND company_id = ?',
-          args: [degisim, old.banka_id, req.user.companyId]
-        });
-      }
-    }
-
     const updatedCariId = f.cariId !== undefined ? f.cariId : old.cari_id;
     const updatedTarih = f.tarih !== undefined ? f.tarih : old.tarih;
     const updatedIslemTuru = f.islemTuru !== undefined ? f.islemTuru : old.islem_turu;
@@ -574,30 +573,46 @@ router.put('/api/cari-hareketler/:id', authMiddleware, anyCariOrBankPermission, 
     const updatedDovizTutar = f.dovizTutar !== undefined ? f.dovizTutar : old.doviz_tutar;
     const updatedDovizKuru = f.dovizKuru !== undefined ? f.dovizKuru : old.doviz_kuru;
 
-    await client.execute({
-      sql: 'UPDATE cari_hareketler SET cari_id=?,tarih=?,islem_turu=?,tutar=?,aciklama=?,bagli_fatura_id=?,banka_id=?,dekont_dosya=?,kategori_id=?,muhasebe_kodu=?,doviz_turu=?,doviz_tutar=?,doviz_kuru=? WHERE id=? AND company_id = ?',
-      args: [n(updatedCariId), n(updatedTarih), n(updatedIslemTuru), n(updatedTutar), n(updatedAciklama), n(updatedBagliFaturaId), n(updatedBankaId), n(updatedDekontDosya), n(updatedKategoriId), n(updatedMuhasebeKodu), n(updatedDovizTuru), n(updatedDovizTutar), n(updatedDovizKuru), req.params.id, req.user.companyId]
-    });
+    const batchStmts = [];
 
-    if (updatedBankaId && updatedTutar) {
-      const ArtisTurleri = ['tahsilat', 'satis_faturasi', 'cek_senet_alinan', 'diger_gelir'];
-      const AzalisTurleri = ['odeme', 'alis_faturasi', 'vergi_kdv', 'vergi_muhtasar', 'vergi_gecici', 'vergi_damga', 'maas_odemesi', 'kira_odemesi', 'banka_masrafi', 'ssk_odemesi', 'genel_gider', 'kredi_karti_odemesi', 'cek_senet_verilen'];
-      let degisim = 0;
-      let amount = Number(updatedDovizTutar ? updatedDovizTutar : updatedTutar) || 0;
-      if (ArtisTurleri.includes(updatedIslemTuru)) degisim = amount;
-      else if (AzalisTurleri.includes(updatedIslemTuru)) degisim = -amount;
-      else if (updatedIslemTuru === 'transfer') {
-        if ((updatedAciklama || '').toUpperCase().includes('GELEN')) degisim = amount;
-        else degisim = -amount;
-      }
-      if (degisim !== 0) {
-        await client.execute({
-          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = guncel_bakiye + ? WHERE id = ? AND company_id = ?',
-          args: [degisim, updatedBankaId, req.user.companyId]
+    if (old.banka_id && (old.tutar || old.doviz_tutar)) {
+      const oldDelta = computeBankDelta({
+        islemTuru: old.islem_turu,
+        tutar: old.tutar,
+        dovizTuru: old.doviz_turu,
+        dovizTutar: old.doviz_tutar,
+        aciklama: old.aciklama
+      });
+      if (oldDelta !== 0) {
+        batchStmts.push({
+          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+          args: [-oldDelta, old.banka_id, req.user.companyId]
         });
       }
     }
 
+    batchStmts.push({
+      sql: 'UPDATE cari_hareketler SET cari_id=?,tarih=?,islem_turu=?,tutar=?,aciklama=?,bagli_fatura_id=?,banka_id=?,dekont_dosya=?,kategori_id=?,muhasebe_kodu=?,doviz_turu=?,doviz_tutar=?,doviz_kuru=? WHERE id=? AND company_id = ?',
+      args: [n(updatedCariId), n(updatedTarih), n(updatedIslemTuru), n(updatedTutar), n(updatedAciklama), n(updatedBagliFaturaId), n(updatedBankaId), n(updatedDekontDosya), n(updatedKategoriId), n(updatedMuhasebeKodu), n(updatedDovizTuru), n(updatedDovizTutar), n(updatedDovizKuru), req.params.id, req.user.companyId]
+    });
+
+    if (updatedBankaId && (updatedTutar || updatedDovizTutar)) {
+      const newDelta = computeBankDelta({
+        islemTuru: updatedIslemTuru,
+        tutar: updatedTutar,
+        dovizTuru: updatedDovizTuru,
+        dovizTutar: updatedDovizTutar,
+        aciklama: updatedAciklama
+      });
+      if (newDelta !== 0) {
+        batchStmts.push({
+          sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+          args: [newDelta, updatedBankaId, req.user.companyId]
+        });
+      }
+    }
+
+    await client.batch(batchStmts, 'write');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -695,7 +710,7 @@ async function deleteMovementsInternal(companyId, rawIds) {
         const totalAmt = Number(invRs.rows[0].total_amount) || 0;
         const newPaid = Math.max(0, Math.round(((Number(invRs.rows[0].odenen_tutar) || 0) - removedPaid) * 100) / 100);
         const newRem = Math.max(0, Math.round((totalAmt - newPaid) * 100) / 100);
-        const newStatus = newPaid <= 0.01 ? 'odenmedi' : (newRem <= 0.05 ? 'odendi' : 'kismi_odendi');
+        const newStatus = newPaid <= 0.01 ? 'odenmedi' : (newRem <= 0.005 ? 'odendi' : 'kismi_odendi');
         stmts.push({
           sql: `UPDATE ${table} SET odenen_tutar = ?, kalan_tutar = ?, odeme_durumu = ?, odeme_tarihi = CASE WHEN ? <= 0.01 THEN NULL ELSE odeme_tarihi END WHERE id = ? AND company_id = ?`,
           args: [newPaid, newRem, newStatus, newPaid, faturaId, companyId]
@@ -796,6 +811,15 @@ router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaF
     const nextDurum = String(c.durum !== undefined ? c.durum : old.durum || 'bekliyor').trim();
     const nextAciklama = n(c.aciklama !== undefined ? c.aciklama : old.aciklama);
     const cleanBankaId = c.bankaId && c.bankaId !== 'nakit' ? String(c.bankaId).trim() : null;
+    if (cleanBankaId) {
+      const bankCheck = await client.execute({
+        sql: 'SELECT id FROM banka_hesaplari WHERE id = ? AND company_id = ? LIMIT 1',
+        args: [cleanBankaId, req.user.companyId]
+      });
+      if (bankCheck.rows.length === 0) {
+        return res.status(400).json({ success: false, message: 'Geçersiz veya şirketinize ait olmayan banka hesabı.' });
+      }
+    }
 
     if (!VALID_DURUMLAR.includes(nextDurum)) {
       return res.status(400).json({
@@ -804,19 +828,22 @@ router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaF
       });
     }
 
-    const batchStmts = [
-      {
-        sql: 'UPDATE cek_senetler SET tip=?,islem_tipi=?,cari_id=?,belge_no=?,tutar=?,vade_tarihi=?,verilis_tarihi=?,durum=?,aciklama=? WHERE id=? AND company_id = ?',
-        args: [
-          nextTip, nextIslemTipi, nextCariId, nextBelgeNo, nextTutar,
-          nextVadeTarihi, nextVerilisTarihi, nextDurum, nextAciklama,
-          req.params.id, req.user.companyId
-        ]
-      }
-    ];
+    // Koşullu durum geçişi (eşzamanlı çift ödeme/ters kayıt yarışını engelle)
+    const lockRs = await client.execute({
+      sql: 'UPDATE cek_senetler SET tip=?,islem_tipi=?,cari_id=?,belge_no=?,tutar=?,vade_tarihi=?,verilis_tarihi=?,durum=?,aciklama=? WHERE id=? AND company_id = ? AND durum = ?',
+      args: [
+        nextTip, nextIslemTipi, nextCariId, nextBelgeNo, nextTutar,
+        nextVadeTarihi, nextVerilisTarihi, nextDurum, nextAciklama,
+        req.params.id, req.user.companyId, old.durum
+      ]
+    });
+    if (!lockRs.rowsAffected) {
+      return res.status(409).json({ success: false, message: 'Çek/Senet durumu eşzamanlı olarak değiştirildi; lütfen sayfayı yenileyin.' });
+    }
 
+    const batchStmts = [];
     let cariHareketId = null;
-    const today = new Date().toISOString().split('T')[0];
+    const odemeTarihi = (c.odemeTarihi && String(c.odemeTarihi).trim()) || new Date().toISOString().split('T')[0];
 
     if (nextDurum === 'odendi' && old.durum !== 'odendi' && nextTutar > 0) {
       // Mükerrer hareket kontrolü
@@ -836,8 +863,8 @@ router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaF
           sql: `INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, banka_id, olusturma_tarihi, company_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
-            cariHareketId, nextCariId, today, hTuru, nextTutar,
-            aciklamaText, req.params.id, cleanBankaId, today, req.user.companyId
+            cariHareketId, nextCariId, odemeTarihi, hTuru, nextTutar,
+            aciklamaText, req.params.id, cleanBankaId, odemeTarihi, req.user.companyId
           ]
         });
 
@@ -874,17 +901,53 @@ router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaF
       }
     }
 
-    await client.batch(batchStmts, 'write');
+    if (batchStmts.length > 0) {
+      await client.batch(batchStmts, 'write');
+    }
     res.json({ success: true, cariHareketId });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 router.delete('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
   try {
-    await client.execute({
+    const oldRs = await client.execute({
+      sql: 'SELECT id, durum FROM cek_senetler WHERE id = ? AND company_id = ? LIMIT 1',
+      args: [req.params.id, req.user.companyId]
+    });
+    const old = oldRs.rows[0];
+    if (!old) return res.status(404).json({ success: false, message: 'Çek/Senet bulunamadı' });
+
+    const batchStmts = [];
+    if (old.durum === 'odendi') {
+      const linkedRs = await client.execute({
+        sql: `SELECT id, islem_turu, tutar, banka_id FROM cari_hareketler
+              WHERE bagli_fatura_id = ? AND company_id = ?
+                AND islem_turu IN ('tahsilat', 'odeme', 'cek_senet_alinan', 'cek_senet_verilen')`,
+        args: [req.params.id, req.user.companyId]
+      });
+      for (const row of linkedRs.rows) {
+        batchStmts.push({
+          sql: 'DELETE FROM cari_hareketler WHERE id = ? AND company_id = ?',
+          args: [row.id, req.user.companyId]
+        });
+        if (row.banka_id) {
+          const revertDelta = ['tahsilat', 'cek_senet_alinan'].includes(row.islem_turu)
+            ? -(Number(row.tutar) || 0)
+            : (Number(row.tutar) || 0);
+          batchStmts.push({
+            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+            args: [revertDelta, row.banka_id, req.user.companyId]
+          });
+        }
+      }
+    }
+
+    batchStmts.push({
       sql: 'DELETE FROM cek_senetler WHERE id=? AND company_id = ?',
       args: [req.params.id, req.user.companyId]
     });
+
+    await client.batch(batchStmts, 'write');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });

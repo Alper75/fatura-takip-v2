@@ -13,7 +13,22 @@ import { saveBase64File } from '../services/fileStorage.js';
 
 const router = express.Router();
 
-router.get('/api/mutabakatlar', authMiddleware, async (req, res) => {
+const mutabakatPerm = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
+  if (req.user.role === 'super_admin' || req.user.role === 'admin') return next();
+  const p = req.user.permissions || {};
+  if (p.cariler === true || p.muhasebeLuca === true) return next();
+  return res.status(403).json({ success: false, message: 'Bu işlem için yetkiniz bulunmamaktadır (cariler/muhasebeLuca).' });
+};
+
+const escapeHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+router.get('/api/mutabakatlar', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     // Liste sorgusunda çoklu-MB Base64 muavin içeriklerini çekmeyip yalnızca varlık bayrağını döner (300 MB yanıt şişmesini önler)
     const rs = await client.execute({
@@ -38,7 +53,7 @@ router.get('/api/mutabakatlar', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/mutabakatlar/test-smtp', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/test-smtp', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     const { smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, company_name, test_to } = req.body || {};
     const rsSettings = await client.execute({
@@ -75,7 +90,7 @@ router.post('/api/mutabakatlar/test-smtp', authMiddleware, async (req, res) => {
         <div style="font-family: sans-serif; padding: 20px; color: #334155; border: 1px solid #e2e8f0; border-radius: 12px;">
           <h2 style="color: #4f46e5; margin-top: 0;">✅ E-Posta Bağlantısı Başarılı!</h2>
           <p>Mutabakat e-posta (SMTP) ayarlarınız başarıyla doğrulandı. Artık müşterilerinize ve tedarikçilerinize doğrudan sistem üzerinden mutabakat mektubu gönderebilirsiniz.</p>
-          <p style="font-size: 12px; color: #64748b;">Gönderen: ${user} (${host}:${port})</p>
+          <p style="font-size: 12px; color: #64748b;">Gönderen: ${escapeHtml(user)} (${escapeHtml(host)}:${escapeHtml(port)})</p>
         </div>
       `
     });
@@ -86,7 +101,7 @@ router.post('/api/mutabakatlar/test-smtp', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/mutabakatlar/:id/update-contact', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/:id/update-contact', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     const { eposta, telefon } = req.body || {};
     const rs = await client.execute({
@@ -107,7 +122,7 @@ router.post('/api/mutabakatlar/:id/update-contact', authMiddleware, async (req, 
   }
 });
 
-router.delete('/api/mutabakatlar/:id', authMiddleware, async (req, res) => {
+router.delete('/api/mutabakatlar/:id', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM mutabakatlar WHERE id = ? AND company_id = ?',
@@ -119,7 +134,7 @@ router.delete('/api/mutabakatlar/:id', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/api/mutabakatlar/bulk-delete', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/bulk-delete', authMiddleware, mutabakatPerm, async (req, res) => {
   const { ids } = req.body;
   if (!ids || !Array.isArray(ids)) return res.status(400).json({ success: false, message: 'Geçersiz ID listesi.' });
   try {
@@ -134,7 +149,7 @@ router.post('/api/mutabakatlar/bulk-delete', authMiddleware, async (req, res) =>
   }
 });
 
-router.post('/api/mutabakatlar/:id/send-mail', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/:id/send-mail', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     const { toEmail } = req.body || {};
     const rs = await client.execute({
@@ -190,25 +205,25 @@ router.post('/api/mutabakatlar/:id/send-mail', authMiddleware, async (req, res) 
       html: `
         <div style="font-family: sans-serif; padding: 24px; color: #334155; max-width: 620px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px;">
           <h2 style="color: #4f46e5; margin-top: 0;">Cari Hesap & BA/BS Mutabakat Talebi</h2>
-          <p>Sayın <b>${mutabakat.unvan}</b> ${mutabakat.vkn_tckn ? `(VKN: ${mutabakat.vkn_tckn})` : ''},</p>
-          <p>Şirketimiz kayıtlarına göre <b>${mutabakat.donem}</b> dönemi itibarıyla cari hesap bakiyemiz ve detaylarımız aşağıda bilgilerinize sunulmuştur:</p>
+          <p>Sayın <b>${escapeHtml(mutabakat.unvan)}</b> ${mutabakat.vkn_tckn ? `(VKN: ${escapeHtml(mutabakat.vkn_tckn)})` : ''},</p>
+          <p>Şirketimiz kayıtlarına göre <b>${escapeHtml(mutabakat.donem)}</b> dönemi itibarıyla cari hesap bakiyemiz ve detaylarımız aşağıda bilgilerinize sunulmuştur:</p>
           <div style="background: #f8fafc; padding: 16px; border-radius: 10px; border: 1px solid #e2e8f0; margin: 20px 0;">
-            <p style="margin: 6px 0;"><b>Dönem:</b> ${mutabakat.donem}</p>
+            <p style="margin: 6px 0;"><b>Dönem:</b> ${escapeHtml(mutabakat.donem)}</p>
             <p style="margin: 6px 0;"><b>Toplam Borç:</b> ${new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(Number(mutabakat.borc) || 0)}</p>
             <p style="margin: 6px 0;"><b>Toplam Alacak:</b> ${new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(Number(mutabakat.alacak) || 0)}</p>
             <p style="margin: 8px 0; font-size: 16px; color: #0f172a;"><b>Net Bakiye:</b> ${bakiyeFormatted} (${bakiyeYonu})</p>
-            ${mutabakat.aciklama ? `<p style="margin: 6px 0; font-size: 13px; color: #475569;"><b>Detay / BA-BS Bilgisi:</b> ${mutabakat.aciklama}</p>` : ''}
+            ${mutabakat.aciklama ? `<p style="margin: 6px 0; font-size: 13px; color: #475569;"><b>Detay / BA-BS Bilgisi:</b> ${escapeHtml(mutabakat.aciklama)}</p>` : ''}
           </div>
           <p>Mutabakat işlemini tek tıkla <b>Onaylamak (Mutabıkız)</b> veya <b>Reddetmek (Mutabık Değiliz)</b> için lütfen aşağıdaki butona tıklayınız:</p>
-          <a href="${publicUrl}" style="display: inline-block; background: #4f46e5; color: white; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; margin-top: 10px;">Mutabakatı Görüntüle ve Yanıtla</a>
-          <p style="margin-top: 28px; font-size: 12px; color: #64748b;">Bu e-posta ${config.company_name || 'Şirketimiz'} tarafından e-Mutabakat sistemi üzerinden gönderilmiştir.</p>
+          <a href="${escapeHtml(publicUrl)}" style="display: inline-block; background: #4f46e5; color: white; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; margin-top: 10px;">Mutabakatı Görüntüle ve Yanıtla</a>
+          <p style="margin-top: 28px; font-size: 12px; color: #64748b;">Bu e-posta ${escapeHtml(config.company_name || 'Şirketimiz')} tarafından e-Mutabakat sistemi üzerinden gönderilmiştir.</p>
         </div>
       `
     });
 
     await client.execute({
-      sql: 'UPDATE mutabakatlar SET gonderim_tarihi = CURRENT_TIMESTAMP WHERE id = ?',
-      args: [mutabakat.id]
+      sql: 'UPDATE mutabakatlar SET gonderim_tarihi = CURRENT_TIMESTAMP WHERE id = ? AND company_id = ?',
+      args: [mutabakat.id, req.user.companyId]
     });
 
     res.json({ success: true });
@@ -217,7 +232,7 @@ router.post('/api/mutabakatlar/:id/send-mail', authMiddleware, async (req, res) 
   }
 });
 
-router.post('/api/mutabakatlar/bulk', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/bulk', authMiddleware, mutabakatPerm, async (req, res) => {
   const { mutabakatlar, bizeAitMuavinBase64, allowWithoutEmail } = req.body;
   if (!mutabakatlar || !Array.isArray(mutabakatlar)) {
     return res.status(400).json({ success: false, message: 'Veri geçersiz.' });
@@ -413,7 +428,7 @@ router.post('/api/public/mutabakat/:token/respond', async (req, res) => {
   }
 });
 
-router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) => {
+router.post('/api/mutabakatlar/analyze/:id', authMiddleware, mutabakatPerm, async (req, res) => {
   const { id } = req.params;
   try {
     const rs = await client.execute({
@@ -511,8 +526,8 @@ router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) =>
 
     // 5. Sonucu Kaydet
     await client.execute({
-      sql: 'UPDATE mutabakatlar SET ai_analiz_sonucu = ? WHERE id = ?',
-      args: [aiResult, id]
+      sql: 'UPDATE mutabakatlar SET ai_analiz_sonucu = ? WHERE id = ? AND company_id = ?',
+      args: [aiResult, id, req.user.companyId]
     });
 
     res.json({ success: true, analysis: JSON.parse(aiResult) });
@@ -524,7 +539,7 @@ router.post('/api/mutabakatlar/analyze/:id', authMiddleware, async (req, res) =>
 });
 
 // ID-based download: reads from DB first, fallback to disk
-router.get('/api/mutabakatlar/:id/download-muavin', authMiddleware, async (req, res) => {
+router.get('/api/mutabakatlar/:id/download-muavin', authMiddleware, mutabakatPerm, async (req, res) => {
   try {
     // Ensure new columns exist (safe migration on first access)
     try {

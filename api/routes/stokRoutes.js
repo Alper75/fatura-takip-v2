@@ -1,7 +1,7 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { client } from '../db.js';
-import { authMiddleware } from '../auth.js';
+import { authMiddleware, permissionMiddleware } from '../auth.js';
 import { stockSyncService } from '../services/stockSyncService.js';
 import { stockCostingService, INBOUND_TYPES } from '../services/stockCostingService.js';
 import { n } from '../utils/shared.js';
@@ -9,8 +9,9 @@ import { n } from '../utils/shared.js';
 const ensureId = (id) => id || uuidv4();
 
 const router = express.Router();
+const stokAuth = [authMiddleware, permissionMiddleware('stokYonetimi')];
 
-router.get('/api/stok/kritik-seviyedekiler', authMiddleware, async (req, res) => {
+router.get('/api/stok/kritik-seviyedekiler', ...stokAuth, async (req, res) => {
   try {
     const list = await stockSyncService.getCriticalProducts(req.user.companyId);
     res.json({ success: true, data: list });
@@ -18,7 +19,7 @@ router.get('/api/stok/kritik-seviyedekiler', authMiddleware, async (req, res) =>
 });
 
 
-router.get('/api/stok/kategoriler', authMiddleware, async (req, res) => {
+router.get('/api/stok/kategoriler', ...stokAuth, async (req, res) => {
   try {
     const companyId = n(req.user?.companyId);
     const rs = await client.execute({
@@ -31,7 +32,7 @@ router.get('/api/stok/kategoriler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/kategoriler', authMiddleware, async (req, res) => {
+router.post('/api/stok/kategoriler', ...stokAuth, async (req, res) => {
   const { id, ad } = req.body;
   try {
     await client.execute({
@@ -42,7 +43,7 @@ router.post('/api/stok/kategoriler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/stok/kategoriler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/stok/kategoriler/:id', ...stokAuth, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM stok_kategoriler WHERE id = ? AND company_id = ?',
@@ -53,7 +54,7 @@ router.delete('/api/stok/kategoriler/:id', authMiddleware, async (req, res) => {
 });
 
 // Products
-router.get('/api/stok/urunler', authMiddleware, async (req, res) => {
+router.get('/api/stok/urunler', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT id, stok_kodu as stokKodu, barkod, urun_adi as urunAdi, 
@@ -68,7 +69,7 @@ router.get('/api/stok/urunler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/urunler', authMiddleware, async (req, res) => {
+router.post('/api/stok/urunler', ...stokAuth, async (req, res) => {
   const u = req.body;
   try {
     await client.execute({
@@ -90,7 +91,7 @@ router.post('/api/stok/urunler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/stok/urunler/:id', authMiddleware, async (req, res) => {
+router.put('/api/stok/urunler/:id', ...stokAuth, async (req, res) => {
   const u = req.body;
   try {
     await client.execute({
@@ -116,7 +117,7 @@ router.put('/api/stok/urunler/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/stok/urunler/:id', authMiddleware, async (req, res) => {
+router.delete('/api/stok/urunler/:id', ...stokAuth, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM stok_urunler WHERE id = ? AND company_id = ?',
@@ -127,7 +128,7 @@ router.delete('/api/stok/urunler/:id', authMiddleware, async (req, res) => {
 });
 
 // Ürüne ait Alış ve Satış Fatura Detayları & Tedarikçi Analizi
-router.get('/api/stok/urunler/:id/faturalar', authMiddleware, async (req, res) => {
+router.get('/api/stok/urunler/:id/faturalar', ...stokAuth, async (req, res) => {
   const urunId = req.params.id;
   const companyId = req.user.companyId;
 
@@ -308,7 +309,7 @@ router.get('/api/stok/urunler/:id/faturalar', authMiddleware, async (req, res) =
 });
 
 // Warehouses
-router.get('/api/stok/depolar', authMiddleware, async (req, res) => {
+router.get('/api/stok/depolar', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: 'SELECT * FROM stok_depolar WHERE company_id = ? ORDER BY kod ASC',
@@ -318,7 +319,7 @@ router.get('/api/stok/depolar', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/depolar', authMiddleware, async (req, res) => {
+router.post('/api/stok/depolar', ...stokAuth, async (req, res) => {
   const d = req.body;
   try {
     if (d.varsayilan) {
@@ -335,7 +336,7 @@ router.post('/api/stok/depolar', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.put('/api/stok/depolar/:id', authMiddleware, async (req, res) => {
+router.put('/api/stok/depolar/:id', ...stokAuth, async (req, res) => {
   const d = req.body;
   try {
     if (d.varsayilan) {
@@ -352,7 +353,7 @@ router.put('/api/stok/depolar/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.delete('/api/stok/depolar/:id', authMiddleware, async (req, res) => {
+router.delete('/api/stok/depolar/:id', ...stokAuth, async (req, res) => {
   try {
     await client.execute({
       sql: 'DELETE FROM stok_depolar WHERE id = ? AND company_id = ?',
@@ -363,7 +364,7 @@ router.delete('/api/stok/depolar/:id', authMiddleware, async (req, res) => {
 });
 
 // Movements
-router.get('/api/stok/hareketler', authMiddleware, async (req, res) => {
+router.get('/api/stok/hareketler', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT id, urun_id as urunId, depo_id as depoId, tip, miktar, 
@@ -378,15 +379,25 @@ router.get('/api/stok/hareketler', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/hareketler', authMiddleware, async (req, res) => {
+router.post('/api/stok/hareketler', ...stokAuth, async (req, res) => {
   const h = req.body;
   console.log('[Stok API] Hareket Kaydı İsteği:', JSON.stringify(h, null, 2));
   try {
-    const companyId = n(req.user?.companyId) || 1;
+    const companyId = n(req.user?.companyId);
+    if (!companyId) {
+      return res.status(403).json({ success: false, message: 'Şirket bilgisi bulunamadı.' });
+    }
     const movDate = n(h.tarih) || new Date().toISOString();
     await stockCostingService.assertPeriodOpen(companyId, movDate);
     
     if (h.tip === 'TRANSFER') {
+      const miktar = Number(h.miktar);
+      if (!Number.isFinite(miktar) || miktar <= 0) {
+        return res.status(400).json({ success: false, message: 'Transfer miktarı 0\'dan büyük olmalıdır.' });
+      }
+      if (!h.depoId || !h.hedefDepoId || h.depoId === h.hedefDepoId) {
+        return res.status(400).json({ success: false, message: 'Kaynak ve hedef depo farklı ve geçerli olmalıdır.' });
+      }
       const transId1 = uuidv4();
       const transId2 = uuidv4();
       const refNo = n(h.referansNo) || n(h.referans) || `TRA-${Date.now().toString().slice(-6)}`;
@@ -442,7 +453,7 @@ router.post('/api/stok/hareketler', authMiddleware, async (req, res) => {
   }
 });
 
-router.put('/api/stok/hareketler/:id/iptal', authMiddleware, async (req, res) => {
+router.put('/api/stok/hareketler/:id/iptal', ...stokAuth, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const movRs = await client.execute({
@@ -489,7 +500,7 @@ router.put('/api/stok/hareketler/:id/iptal', authMiddleware, async (req, res) =>
 });
 
 // Inventory Sessions (Sayım)
-router.get('/api/stok/sayimlar', authMiddleware, async (req, res) => {
+router.get('/api/stok/sayimlar', ...stokAuth, async (req, res) => {
   try {
     const rs = await client.execute({
       sql: `SELECT id, depo_id as depoId, tarih, durum, onay_tarihi as onayTarihi, 
@@ -501,7 +512,7 @@ router.get('/api/stok/sayimlar', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.get('/api/stok/sayimlar/:id', authMiddleware, async (req, res) => {
+router.get('/api/stok/sayimlar/:id', ...stokAuth, async (req, res) => {
   try {
     const sayimRs = await client.execute({
       sql: `SELECT id, depo_id as depoId, tarih, durum, onay_tarihi as onayTarihi, 
@@ -525,7 +536,7 @@ router.get('/api/stok/sayimlar/:id', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/sayimlar/baslat', authMiddleware, async (req, res) => {
+router.post('/api/stok/sayimlar/baslat', ...stokAuth, async (req, res) => {
   const { depoId } = req.body;
   try {
     const sayimId = uuidv4();
@@ -549,9 +560,9 @@ router.post('/api/stok/sayimlar/baslat', authMiddleware, async (req, res) => {
         sql: `INSERT INTO stok_sayim_kalemler (id, sayim_id, urun_id, sistem_miktari, sayim_miktari, company_id)
               SELECT ?, ?, ?,
               COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END)
-               FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND iptal = 0 AND company_id = ?), 0),
+               FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND (iptal IS NULL OR iptal = 0) AND company_id = ?), 0),
               COALESCE((SELECT SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END)
-               FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND iptal = 0 AND company_id = ?), 0),
+               FROM stok_hareketler WHERE urun_id = ? AND depo_id = ? AND (iptal IS NULL OR iptal = 0) AND company_id = ?), 0),
               ?`,
         args: [uuidv4(), sayimId, u.id, u.id, depoId, req.user.companyId, u.id, depoId, req.user.companyId, req.user.companyId]
       };
@@ -565,7 +576,7 @@ router.post('/api/stok/sayimlar/baslat', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/sayimlar/kalem-kaydet', authMiddleware, async (req, res) => {
+router.post('/api/stok/sayimlar/kalem-kaydet', ...stokAuth, async (req, res) => {
   const { kalemId, sayimMiktari } = req.body;
   try {
     await client.execute({
@@ -576,7 +587,7 @@ router.post('/api/stok/sayimlar/kalem-kaydet', authMiddleware, async (req, res) 
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
+router.post('/api/stok/sayimlar/onayla', ...stokAuth, async (req, res) => {
   const { id, kullanici } = req.body;
   try {
     const sayimRs = await client.execute({
@@ -587,13 +598,16 @@ router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
     if (!sayim) return res.status(404).json({ success: false, message: 'Sayım kaydı bulunamadı.' });
     if (sayim.durum !== 'TASLAK') return res.status(400).json({ success: false, message: 'Bu sayım zaten onaylanmış.' });
 
+    const now = new Date().toISOString();
+    await stockCostingService.assertPeriodOpen(req.user.companyId, sayim.tarih || now);
+    await stockCostingService.assertPeriodOpen(req.user.companyId, now);
+
     const kalemlerRs = await client.execute({
       sql: 'SELECT * FROM stok_sayim_kalemler WHERE sayim_id = ? AND company_id = ?',
       args: [id, req.user.companyId]
     });
 
     const movements = [];
-    const now = new Date().toISOString();
     const refNo = `SAYIM-${Date.now().toString().slice(-6)}`;
 
     const affectedSayimUrunler = new Set();
@@ -623,7 +637,7 @@ router.post('/api/stok/sayimlar/onayla', authMiddleware, async (req, res) => {
 });
 
 // Analytics
-router.get('/api/stok/analiz', authMiddleware, async (req, res) => {
+router.get('/api/stok/analiz', ...stokAuth, async (req, res) => {
   try {
     const compId = req.user.companyId;
 
@@ -642,14 +656,14 @@ router.get('/api/stok/analiz', authMiddleware, async (req, res) => {
                 COUNT(*) as move_count,
                 SUM(CASE WHEN tip IN ('GIRIS', 'DEVIR', 'TRANSFER_GIRIS', 'SAYIM_GIRIS') THEN miktar ELSE -miktar END) as net_miktar
               FROM stok_hareketler
-              WHERE iptal = 0 AND company_id = ?
+              WHERE (iptal IS NULL OR iptal = 0) AND company_id = ?
               GROUP BY urun_id`,
         args: [compId]
       }),
       client.execute({
         sql: `SELECT urun_id, birim_fiyat
               FROM stok_hareketler
-              WHERE iptal = 0 AND company_id = ? AND tip IN ('GIRIS', 'DEVIR') AND COALESCE(birim_fiyat, 0) > 0
+              WHERE (iptal IS NULL OR iptal = 0) AND company_id = ? AND tip IN ('GIRIS', 'DEVIR') AND COALESCE(birim_fiyat, 0) > 0
               ORDER BY tarih DESC, rowid DESC`,
         args: [compId]
       })
@@ -722,7 +736,7 @@ router.get('/api/stok/analiz', authMiddleware, async (req, res) => {
 
 // Manual Database Initialization Route (For Migrations)
 
-router.get('/api/stok/:id/history', authMiddleware, async (req, res) => {
+router.get('/api/stok/:id/history', ...stokAuth, async (req, res) => {
   const { id } = req.params;
   try {
     // 1. Get history (Only inputs to see costs, e.g. GIRIS types)
@@ -733,7 +747,7 @@ router.get('/api/stok/:id/history', authMiddleware, async (req, res) => {
     
     // 2. Calculate remaining stock across all active inventory
     const totalRs = await client.execute({
-      sql: "SELECT SUM(CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS', 'DEVIR') THEN miktar ELSE -miktar END) as kalan_stok FROM stok_hareketler WHERE urun_id = ? AND company_id = ? AND iptal = 0",
+      sql: "SELECT SUM(CASE WHEN tip IN ('GIRIS', 'TRANSFER_GIRIS', 'SAYIM_GIRIS', 'DEVIR') THEN miktar ELSE -miktar END) as kalan_stok FROM stok_hareketler WHERE urun_id = ? AND company_id = ? AND (iptal IS NULL OR iptal = 0)",
       args: [id, req.user.companyId]
     });
     

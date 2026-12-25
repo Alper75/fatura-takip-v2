@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useApp } from '@/context/AppContext';
-import { AYLAR, GELIR_VERGISI_DILIMLERI } from '@/types';
+import { AYLAR, getGelirVergisiDilimleri } from '@/types';
 import { Calculator, Sparkles, TrendingDown, TrendingUp, ArrowRightLeft, Layers } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -27,12 +27,12 @@ const QUARTERS = [
   { id: 4, label: '4. Dönem (Ekim – Aralık)', months: [10, 11, 12] },
 ];
 
-function hesaplaDilimliGelirVergisi(matrah: number): number {
+function hesaplaDilimliGelirVergisi(matrah: number, yil?: number): number {
   if (matrah <= 0) return 0;
   let kalan = matrah;
   let toplamVergi = 0;
   let prevLimit = 0;
-  for (const d of GELIR_VERGISI_DILIMLERI) {
+  for (const d of getGelirVergisiDilimleri(yil)) {
     if (kalan <= 0) break;
     const aralik = d.limit === Infinity ? kalan : d.limit - prevLimit;
     const vergilenecek = Math.min(kalan, aralik);
@@ -196,7 +196,7 @@ export function VergiSimulatoruPanel({ selectedYil, selectedAy }: VergiSimulator
     const hesaplananVergi =
       taxRegime === 'kurumlar'
         ? vergiMatrahi * 0.25
-        : hesaplaDilimliGelirVergisi(vergiMatrahi);
+        : hesaplaDilimliGelirVergisi(vergiMatrahi, selectedYil);
     const netOdenecekGecici = Math.max(0, hesaplananVergi - kumulatifSatisStopaj);
 
     return {
@@ -236,7 +236,7 @@ export function VergiSimulatoruPanel({ selectedYil, selectedAy }: VergiSimulator
     const simHesaplananGecici =
       taxRegime === 'kurumlar'
         ? simMaliKar * 0.25
-        : hesaplaDilimliGelirVergisi(simMaliKar);
+        : hesaplaDilimliGelirVergisi(simMaliKar, selectedYil);
     const simNetGecici = Math.max(0, simHesaplananGecici - geciciVergiOzet.kumulatifSatisStopaj);
 
     return {

@@ -8,6 +8,14 @@ import { uploadsDir, n } from '../utils/shared.js';
 
 const router = express.Router();
 
+const anyOkcPermission = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' });
+  if (req.user.role === 'super_admin' || req.user.role === 'admin') return next();
+  const p = req.user.permissions || {};
+  if (p.alisFaturalari === true || p.satisFaturalari === true || p.muhasebeLuca === true) return next();
+  return res.status(403).json({ success: false, message: 'Bu işlem için yetkiniz bulunmamaktadır (alisFaturalari/satisFaturalari/muhasebeLuca).' });
+};
+
 const num = (v) => {
   const parsed = Number(v);
   return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
@@ -81,7 +89,7 @@ function mapRow(row) {
 }
 
 // Liste
-router.get('/api/okc-records', authMiddleware, async (req, res) => {
+router.get('/api/okc-records', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { belgeTipi } = req.query;
@@ -104,7 +112,7 @@ router.get('/api/okc-records', authMiddleware, async (req, res) => {
 });
 
 // Yeni Kayıt Ekle
-router.post('/api/okc-records', authMiddleware, async (req, res) => {
+router.post('/api/okc-records', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const b = req.body || {};
@@ -208,7 +216,7 @@ router.post('/api/okc-records', authMiddleware, async (req, res) => {
 });
 
 // Kayıt Güncelle
-router.put('/api/okc-records/:id', authMiddleware, async (req, res) => {
+router.put('/api/okc-records/:id', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { id } = req.params;
@@ -223,6 +231,22 @@ router.put('/api/okc-records/:id', authMiddleware, async (req, res) => {
     }
 
     const prev = existing.rows[0];
+    const nextMatrahVal = b.matrah !== undefined ? num(b.matrah) : num(prev.matrah);
+    const nextKdvVal = b.kdvTutari !== undefined ? num(b.kdvTutari) : num(prev.kdv_tutari);
+    const nextToplamVal = b.toplamTutar !== undefined ? num(b.toplamTutar) : num(prev.toplam_tutar);
+    if (nextToplamVal < 0 || nextMatrahVal < 0 || nextKdvVal < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ÖKC tutarları negatif olamaz.'
+      });
+    }
+    if ((nextMatrahVal > 0 || nextKdvVal > 0 || nextToplamVal > 0) && Math.abs((nextMatrahVal + nextKdvVal) - nextToplamVal) > 0.05) {
+      return res.status(400).json({
+        success: false,
+        message: `Matrah (${nextMatrahVal.toFixed(2)}) + KDV (${nextKdvVal.toFixed(2)}) toplamı (${(nextMatrahVal + nextKdvVal).toFixed(2)}) genel toplama (${nextToplamVal.toFixed(2)}) eşit değil.`
+      });
+    }
+
     let dosyaYolu = b.dosyaYolu !== undefined ? b.dosyaYolu : prev.dosya_yolu;
     if (b.imageDataUrl && typeof b.imageDataUrl === 'string' && b.imageDataUrl.startsWith('data:')) {
       try {
@@ -297,7 +321,7 @@ router.put('/api/okc-records/:id', authMiddleware, async (req, res) => {
 });
 
 // Tekil Sil
-router.delete('/api/okc-records/:id', authMiddleware, async (req, res) => {
+router.delete('/api/okc-records/:id', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const { id } = req.params;
@@ -313,7 +337,7 @@ router.delete('/api/okc-records/:id', authMiddleware, async (req, res) => {
 });
 
 // Toplu Sil
-router.post('/api/okc-records/bulk-delete', authMiddleware, async (req, res) => {
+router.post('/api/okc-records/bulk-delete', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(Boolean) : [];
@@ -332,7 +356,7 @@ router.post('/api/okc-records/bulk-delete', authMiddleware, async (req, res) => 
 });
 
 // Toplu Durum Güncelle (onaylandi / luca_aktarildi / bekliyor)
-router.post('/api/okc-records/bulk-status', authMiddleware, async (req, res) => {
+router.post('/api/okc-records/bulk-status', authMiddleware, anyOkcPermission, async (req, res) => {
   try {
     const companyId = req.user.companyId;
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(Boolean) : [];
