@@ -2116,18 +2116,52 @@ export function KesilecekFaturalar() {
     }
     setIsGibSending(true);
     try {
+      // Akıllı/toplu gönderim ile aynı kalem/tevkifat/stopaj normalizasyonu
+      const hasKalemTev = (selectedInvoiceForGib.kalemler || []).some((k: any) =>
+        (parseFloat(k.tevkifatOrani) > 0) || Boolean(k.tevkifatKodu)
+      );
+      const hasRootTev = (parseFloat(selectedInvoiceForGib.tevkifatOrani as any) > 0) ||
+        (parseFloat(selectedInvoiceForGib.tevkifatTutari as any) > 0) ||
+        Boolean(selectedInvoiceForGib.tevkifatKodu);
+      const isTevkifatSingle =
+        gibFaturaTipi === 'TEVKIFAT' ||
+        (gibFaturaTipi !== 'TEVKIFATIADE' && (hasKalemTev || hasRootTev));
+      const defaultTevkifatKoduSingle = selectedInvoiceForGib.tevkifatKodu || '616';
+      const safeKalemlerSingle = (selectedInvoiceForGib.kalemler && selectedInvoiceForGib.kalemler.length > 0)
+        ? selectedInvoiceForGib.kalemler.map((k: any) => {
+            const kOran = parseFloat(k.tevkifatOrani) || 0;
+            const itemNeedsTev = isTevkifatSingle || gibFaturaTipi === 'TEVKIFATIADE' || kOran > 0;
+            return {
+              ...k,
+              tevkifatOrani: k.tevkifatOrani && kOran > 0
+                ? k.tevkifatOrani
+                : (itemNeedsTev ? (selectedInvoiceForGib.tevkifatOrani || '5/10') : 0),
+              tevkifatKodu: itemNeedsTev ? (k.tevkifatKodu || defaultTevkifatKoduSingle) : ''
+            };
+          })
+        : undefined;
+
+      const resolvedSingleInvoice = {
+        ...selectedInvoiceForGib,
+        kalemler: safeKalemlerSingle,
+        faturaTipi: gibFaturaTipi === 'TEVKIFATIADE' ? 'TEVKIFATIADE' : (isTevkifatSingle ? 'TEVKIFAT' : gibFaturaTipi),
+        stopajTipi: gibStopajTipi || undefined,
+        stopajOrani: gibStopajOrani !== '0' ? gibStopajOrani : undefined,
+        tevkifatKodu: (isTevkifatSingle || gibFaturaTipi === 'TEVKIFATIADE')
+          ? defaultTevkifatKoduSingle
+          : (selectedInvoiceForGib.tevkifatKodu || undefined),
+        tevkifatOrani: (isTevkifatSingle || gibFaturaTipi === 'TEVKIFATIADE')
+          ? (selectedInvoiceForGib.tevkifatOrani || '5/10')
+          : undefined
+      };
+
       const apiUrl = import.meta.env.DEV ? 'http://localhost:5000/api/gib/create-draft' : '/api/gib/create-draft';
       const response = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
         body: JSON.stringify({
           credentials: gibCredentials,
-          invoice: {
-            ...selectedInvoiceForGib,
-            faturaTipi: gibFaturaTipi,
-            stopajTipi: gibStopajTipi || undefined,
-            stopajOrani: gibStopajOrani !== '0' ? gibStopajOrani : undefined,
-          },
+          invoice: resolvedSingleInvoice,
           autoSign,
         }),
       });
@@ -2149,8 +2183,8 @@ export function KesilecekFaturalar() {
           gibUuid: newUuid,
           faturaNo: newFaturaNo
         });
-        // Otomatik olarak satışlara aktar
-        transferToSales(selectedInvoiceForGib, newUuid, newFaturaNo);
+        // Otomatik olarak satışlara aktar (çözümlenmiş değerlerle)
+        transferToSales(resolvedSingleInvoice, newUuid, newFaturaNo);
       } else {
         const errorMsg = result.message || 'Fatura GİB portalında oluşturulamadı.';
         if (errorMsg.includes('açık') || errorMsg.includes('Güvenli Çıkış') || errorMsg.includes('oturum') || errorMsg.includes('kilit')) {
@@ -2175,10 +2209,15 @@ export function KesilecekFaturalar() {
   const openGibModal = (f: KesilecekFatura) => {
     setSelectedInvoiceForGib(f);
 
-    // Akıllı Otomatik Tip Tespiti
+    // Akıllı Otomatik Tip Tespiti (toplu gönderim ile tutarlı)
     const hasKalemTev = (f.kalemler || []).some((k: any) => parseFloat(k.tevkifatOrani) > 0 || k.tevkifatKodu);
-    const hasRootTev = parseFloat(f.tevkifatOrani as any) > 0 || f.tevkifatKodu;
-    if (hasKalemTev || hasRootTev) {
+    const hasRootTev =
+      parseFloat(f.tevkifatOrani as any) > 0 ||
+      parseFloat(f.tevkifatTutari as any) > 0 ||
+      Boolean(f.tevkifatKodu);
+    if (f.faturaTipi === 'TEVKIFATIADE') {
+      setGibFaturaTipi('TEVKIFATIADE');
+    } else if (hasKalemTev || hasRootTev) {
       setGibFaturaTipi('TEVKIFAT');
     } else if (f.faturaTipi && f.faturaTipi !== 'SATIS') {
       setGibFaturaTipi(f.faturaTipi);
@@ -2186,7 +2225,7 @@ export function KesilecekFaturalar() {
       setGibFaturaTipi('SATIS');
     }
 
-    const hasStopaj = parseFloat(f.stopajOrani as any) > 0 || f.stopajTipi;
+    const hasStopaj = parseFloat(f.stopajOrani as any) > 0 || Boolean(f.stopajTipi) || (f as any)._type === 'SMM';
     if (hasStopaj) {
       setGibStopajTipi(f.stopajTipi || 'V0003');
       setGibStopajOrani(String(parseFloat(f.stopajOrani as any) || 20));

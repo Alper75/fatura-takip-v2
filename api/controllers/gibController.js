@@ -168,6 +168,42 @@ export async function gibCreateDraft(req, res) {
     return res.status(400).json({ success: false, message: 'VKN/TC Kimlik numarası zorunludur.' });
   }
 
+  const parseTevkifatOran = (raw) => {
+    if (raw === undefined || raw === null || raw === '') return { multiplier: 0, percent: 0 };
+    const str = String(raw).trim().replace(',', '.');
+    if (str.includes('/')) {
+      const [numStr, denStr] = str.split('/');
+      const num = parseFloat(numStr);
+      const den = parseFloat(denStr);
+      if (Number.isFinite(num) && Number.isFinite(den) && den > 0 && num > 0) {
+        const multiplier = Math.min(1, num / den);
+        return { multiplier, percent: Math.round(multiplier * 100) };
+      }
+      return { multiplier: 0, percent: 0 };
+    }
+    const n = parseFloat(str);
+    if (!Number.isFinite(n) || n <= 0) return { multiplier: 0, percent: 0 };
+    if (n < 10) {
+      return { multiplier: n / 10, percent: Math.round(n * 10) };
+    }
+    if (n <= 100) {
+      return { multiplier: n / 100, percent: Math.round(n) };
+    }
+    return { multiplier: 0, percent: 0 };
+  };
+
+  const rootKdvRate =
+    invoice.kdvOrani !== undefined && invoice.kdvOrani !== null && invoice.kdvOrani !== '' && Number.isFinite(Number(invoice.kdvOrani))
+      ? Number(invoice.kdvOrani)
+      : 20;
+  const rootTev = parseTevkifatOran(invoice.tevkifatOrani);
+  const rootIsTevkifat =
+    invoice.faturaTipi === 'TEVKIFAT' ||
+    invoice.faturaTipi === 'TEVKIFATIADE' ||
+    rootTev.multiplier > 0 ||
+    parseFloat(invoice.tevkifatTutari) > 0 ||
+    Boolean(invoice.tevkifatKodu);
+
   let subtotal = 0;
   let vatAmount = 0;
   let tevkifatAmount = 0;
@@ -178,7 +214,8 @@ export async function gibCreateDraft(req, res) {
     items = invoice.kalemler.map(k => {
       const qty = parseFloat(k.miktar) || 1;
       let price = parseFloat(k.birimFiyat) || 0;
-      const vatRate = parseFloat(k.kdvOrani) || 0;
+      const rawVatRate = k.kdvOrani !== undefined && k.kdvOrani !== null && k.kdvOrani !== '' ? parseFloat(k.kdvOrani) : NaN;
+      const vatRate = Number.isFinite(rawVatRate) ? rawVatRate : rootKdvRate;
       
       if (invoice.kdvDahil) {
         price = price / (1 + (vatRate / 100));
@@ -187,14 +224,11 @@ export async function gibCreateDraft(req, res) {
       const itemMatrah = qty * price;
       const itemKdv = itemMatrah * (vatRate / 100);
       
-      let tevkifatCarpani = 0;
-      const tevkifatOrani = parseFloat(k.tevkifatOrani) || 0;
-      if (tevkifatOrani > 0 && tevkifatOrani < 10) {
-        tevkifatCarpani = tevkifatOrani / 10;
-      } else if (tevkifatOrani >= 10 && tevkifatOrani <= 100) {
-        tevkifatCarpani = tevkifatOrani / 100;
+      let itemTev = parseTevkifatOran(k.tevkifatOrani);
+      if (itemTev.multiplier === 0 && rootIsTevkifat) {
+        itemTev = rootTev.multiplier > 0 ? rootTev : { multiplier: 0, percent: 0 };
       }
-      const itemTevkifat = itemKdv * tevkifatCarpani;
+      const itemTevkifat = itemKdv * itemTev.multiplier;
       
       const stopajRate = parseFloat(invoice.stopajOrani) || 0;
       const itemStopaj = itemMatrah * (stopajRate / 100);
@@ -206,7 +240,7 @@ export async function gibCreateDraft(req, res) {
 
       // Tevkifat kodu boşsa ama tevkifat oranı varsa varsayılan 616 (Diğer Hizmetler) ata
       let itemTevkifatKodu = k.tevkifatKodu || '';
-      if (tevkifatCarpani > 0 && !itemTevkifatKodu) {
+      if (itemTev.multiplier > 0 && !itemTevkifatKodu) {
         itemTevkifatKodu = invoice.tevkifatKodu || '616';
       }
 
@@ -218,7 +252,7 @@ export async function gibCreateDraft(req, res) {
         VATRate: vatRate,
         VATAmount: itemKdv,
         tevkifatKodu: itemTevkifatKodu,
-        tevkifatOrani: tevkifatOrani > 0 && tevkifatOrani < 10 ? tevkifatOrani : (tevkifatOrani >= 10 ? tevkifatOrani / 10 : 0),
+        tevkifatOrani: itemTev.percent,
         tevkifatAmount: itemTevkifat,
         stopajRate: stopajRate,
         stopajAmount: itemStopaj,
@@ -227,17 +261,11 @@ export async function gibCreateDraft(req, res) {
       };
     });
   } else {
-    const matrah = invoice.kdvDahil ? invoice.tutar / (1 + (invoice.kdvOrani || 20) / 100) : invoice.tutar;
-    const itemKdv = matrah * ((invoice.kdvOrani || 20) / 100);
+    const matrah = invoice.kdvDahil ? invoice.tutar / (1 + rootKdvRate / 100) : invoice.tutar;
+    const itemKdv = matrah * (rootKdvRate / 100);
     
-    let tevkifatCarpani = 0;
-    let tevkifatOrani = parseFloat(invoice.tevkifatOrani) || 0;
-    if (tevkifatOrani > 0 && tevkifatOrani < 10) {
-      tevkifatCarpani = tevkifatOrani / 10;
-    } else if (tevkifatOrani >= 10 && tevkifatOrani <= 100) {
-      tevkifatCarpani = tevkifatOrani / 100;
-    }
-    const itemTevkifat = itemKdv * tevkifatCarpani;
+    const itemTev = rootTev;
+    const itemTevkifat = itemKdv * itemTev.multiplier;
     
     const stopajRate = parseFloat(invoice.stopajOrani) || 0;
     const itemStopaj = matrah * (stopajRate / 100);
@@ -247,17 +275,17 @@ export async function gibCreateDraft(req, res) {
     tevkifatAmount = itemTevkifat;
     stopajAmount = itemStopaj;
 
-    const tevkifatKodu = (tevkifatCarpani > 0) ? (invoice.tevkifatKodu || '616') : '';
+    const tevkifatKodu = (itemTev.multiplier > 0) ? (invoice.tevkifatKodu || '616') : '';
 
     items = [{
       name: invoice.aciklama || 'Hizmet / Mal Bedeli',
       quantity: 1,
       unitPrice: matrah,
       price: matrah,
-      VATRate: invoice.kdvOrani || 20,
+      VATRate: rootKdvRate,
       VATAmount: itemKdv,
       tevkifatKodu: tevkifatKodu,
-      tevkifatOrani: tevkifatOrani > 0 && tevkifatOrani < 10 ? tevkifatOrani : (tevkifatOrani >= 10 ? tevkifatOrani / 10 : 0),
+      tevkifatOrani: itemTev.percent,
       tevkifatAmount: itemTevkifat,
       stopajRate: stopajRate,
       stopajAmount: itemStopaj,
@@ -290,9 +318,12 @@ export async function gibCreateDraft(req, res) {
     formattedGibDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
   }
   
-  // Tevkifat tutarı varsa veya fatura tipi TEVKIFAT ise fatura tipini kesinlikle TEVKIFAT yap
+  // TEVKIFATIADE korunur; aksi halde tevkifat tutarı/tipi varsa TEVKIFAT yapılır
   const isTevkifat = tevkifatAmount > 0 || invoice.faturaTipi === 'TEVKIFAT';
-  const effectiveInvoiceType = isTevkifat ? 'TEVKIFAT' : (invoice.faturaTipi || 'SATIS');
+  const effectiveInvoiceType =
+    invoice.faturaTipi === 'TEVKIFATIADE'
+      ? 'TEVKIFATIADE'
+      : (isTevkifat ? 'TEVKIFAT' : (invoice.faturaTipi || 'SATIS'));
 
   // VKN/TCKN Ayrımı: 10 haneli VKN için sadece Unvan, 11 haneli TCKN için Ad/Soyad
   const isCorporate = vknStr.length === 10 && vknStr !== '11111111111';
