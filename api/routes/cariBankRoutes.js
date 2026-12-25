@@ -776,7 +776,8 @@ router.post('/api/cek-senetler', authMiddleware, permissionMiddleware('bankaFina
 });
 
 router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaFinans'), async (req, res) => {
-  const c = req.body;
+  const c = req.body || {};
+  const VALID_DURUMLAR = ['bekliyor', 'odendi', 'karsiliksiz'];
   try {
     const oldRs = await client.execute({
       sql: 'SELECT * FROM cek_senetler WHERE id = ? AND company_id = ? LIMIT 1',
@@ -785,23 +786,96 @@ router.put('/api/cek-senetler/:id', authMiddleware, permissionMiddleware('bankaF
     const old = oldRs.rows[0];
     if (!old) return res.status(404).json({ success: false, message: 'Çek/Senet bulunamadı' });
 
-    await client.execute({
-      sql: 'UPDATE cek_senetler SET tip=?,islem_tipi=?,cari_id=?,belge_no=?,tutar=?,vade_tarihi=?,verilis_tarihi=?,durum=?,aciklama=? WHERE id=? AND company_id = ?',
-      args: [
-        n(c.tip !== undefined ? c.tip : old.tip),
-        n(c.islemTipi !== undefined ? c.islemTipi : old.islem_tipi),
-        n(c.cariId !== undefined ? c.cariId : old.cari_id),
-        n(c.belgeNo !== undefined ? c.belgeNo : old.belge_no),
-        n(c.tutar !== undefined ? c.tutar : old.tutar),
-        n(c.vadeTarihi !== undefined ? c.vadeTarihi : old.vade_tarihi),
-        n(c.verilisTarihi !== undefined ? c.verilisTarihi : old.verilis_tarihi),
-        n(c.durum !== undefined ? c.durum : old.durum),
-        n(c.aciklama !== undefined ? c.aciklama : old.aciklama),
-        req.params.id,
-        req.user.companyId
-      ]
-    });
-    res.json({ success: true });
+    const nextTip = n(c.tip !== undefined ? c.tip : old.tip);
+    const nextIslemTipi = n(c.islemTipi !== undefined ? c.islemTipi : old.islem_tipi);
+    const nextCariId = n(c.cariId !== undefined ? c.cariId : old.cari_id);
+    const nextBelgeNo = n(c.belgeNo !== undefined ? c.belgeNo : old.belge_no);
+    const nextTutar = Number(c.tutar !== undefined ? c.tutar : old.tutar) || 0;
+    const nextVadeTarihi = n(c.vadeTarihi !== undefined ? c.vadeTarihi : old.vade_tarihi);
+    const nextVerilisTarihi = n(c.verilisTarihi !== undefined ? c.verilisTarihi : old.verilis_tarihi);
+    const nextDurum = String(c.durum !== undefined ? c.durum : old.durum || 'bekliyor').trim();
+    const nextAciklama = n(c.aciklama !== undefined ? c.aciklama : old.aciklama);
+    const cleanBankaId = c.bankaId && c.bankaId !== 'nakit' ? String(c.bankaId).trim() : null;
+
+    if (!VALID_DURUMLAR.includes(nextDurum)) {
+      return res.status(400).json({
+        success: false,
+        message: `Geçersiz çek/senet durumu: "${nextDurum}". Geçerli değerler: ${VALID_DURUMLAR.join(', ')}.`
+      });
+    }
+
+    const batchStmts = [
+      {
+        sql: 'UPDATE cek_senetler SET tip=?,islem_tipi=?,cari_id=?,belge_no=?,tutar=?,vade_tarihi=?,verilis_tarihi=?,durum=?,aciklama=? WHERE id=? AND company_id = ?',
+        args: [
+          nextTip, nextIslemTipi, nextCariId, nextBelgeNo, nextTutar,
+          nextVadeTarihi, nextVerilisTarihi, nextDurum, nextAciklama,
+          req.params.id, req.user.companyId
+        ]
+      }
+    ];
+
+    let cariHareketId = null;
+    const today = new Date().toISOString().split('T')[0];
+
+    if (nextDurum === 'odendi' && old.durum !== 'odendi' && nextTutar > 0) {
+      // Mükerrer hareket kontrolü
+      const existingCh = await client.execute({
+        sql: `SELECT id FROM cari_hareketler
+              WHERE bagli_fatura_id = ? AND company_id = ?
+                AND islem_turu IN ('tahsilat', 'odeme', 'cek_senet_alinan', 'cek_senet_verilen')
+              LIMIT 1`,
+        args: [req.params.id, req.user.companyId]
+      });
+
+      if (existingCh.rows.length === 0) {
+        cariHareketId = 'ch_' + uuidv4().replace(/-/g, '').slice(0, 16);
+        const hTuru = nextIslemTipi === 'alinan' ? 'tahsilat' : 'odeme';
+        const aciklamaText = `${String(nextTip || 'CEK').toUpperCase()} Ödemesi (${nextBelgeNo || req.params.id})`;
+        batchStmts.push({
+          sql: `INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, banka_id, olusturma_tarihi, company_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            cariHareketId, nextCariId, today, hTuru, nextTutar,
+            aciklamaText, req.params.id, cleanBankaId, today, req.user.companyId
+          ]
+        });
+
+        if (cleanBankaId) {
+          const delta = nextIslemTipi === 'alinan' ? nextTutar : -nextTutar;
+          batchStmts.push({
+            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+            args: [delta, cleanBankaId, req.user.companyId]
+          });
+        }
+      }
+    } else if (old.durum === 'odendi' && nextDurum !== 'odendi') {
+      // 'odendi' durumundan geri dönüldüyse bağlı cari hareketi ve banka bakiyesini geri al
+      const linkedRs = await client.execute({
+        sql: `SELECT id, islem_turu, tutar, banka_id FROM cari_hareketler
+              WHERE bagli_fatura_id = ? AND company_id = ?
+                AND islem_turu IN ('tahsilat', 'odeme', 'cek_senet_alinan', 'cek_senet_verilen')`,
+        args: [req.params.id, req.user.companyId]
+      });
+      for (const row of linkedRs.rows) {
+        batchStmts.push({
+          sql: 'DELETE FROM cari_hareketler WHERE id = ? AND company_id = ?',
+          args: [row.id, req.user.companyId]
+        });
+        if (row.banka_id) {
+          const revertDelta = ['tahsilat', 'cek_senet_alinan'].includes(row.islem_turu)
+            ? -(Number(row.tutar) || 0)
+            : (Number(row.tutar) || 0);
+          batchStmts.push({
+            sql: 'UPDATE banka_hesaplari SET guncel_bakiye = COALESCE(guncel_bakiye, 0) + ? WHERE id = ? AND company_id = ?',
+            args: [revertDelta, row.banka_id, req.user.companyId]
+          });
+        }
+      }
+    }
+
+    await client.batch(batchStmts, 'write');
+    res.json({ success: true, cariHareketId });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 

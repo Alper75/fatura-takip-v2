@@ -282,26 +282,37 @@ export function useCariBanka({ isAuthenticated }: { isAuthenticated: boolean }) 
 
     setCekSenetler(prev => prev.map(c => c.id === id ? { ...c, durum } : c));
     try {
-      await apiFetch(`/api/cek-senetler/${id}`, {
+      const cleanBankaId = bankaId && bankaId !== 'nakit' ? bankaId : null;
+      const res = await apiFetch(`/api/cek-senetler/${id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...target, durum })
+        body: JSON.stringify({ ...target, durum, bankaId: cleanBankaId })
       });
-      if (durum === 'odendi' && target.durum !== 'odendi') {
+      if (durum === 'odendi' && target.durum !== 'odendi' && res?.cariHareketId) {
         const hTuru: IslemTuru = target.islemTipi === 'alinan' ? 'tahsilat' : 'odeme';
-        await addCariHareket({
+        const today = new Date().toISOString().split('T')[0];
+        const yeniHareket: CariHareket = {
+          id: res.cariHareketId,
           cariId: target.cariId,
-          tarih: new Date().toISOString().split('T')[0],
+          tarih: today,
           islemTuru: hTuru,
           tutar: Number(target.tutar) || 0,
           aciklama: `${target.tip.toUpperCase()} Ödemesi (${target.belgeNo})`,
           bagliFaturaId: target.id,
-          bankaId: bankaId && bankaId !== 'nakit' ? bankaId : null
-        });
+          bankaId: cleanBankaId,
+          olusturmaTarihi: today
+        };
+        setCariHareketler(prev => [yeniHareket, ...prev]);
+      } else if (target.durum === 'odendi' && durum !== 'odendi') {
+        setCariHareketler(prev =>
+          prev.filter(
+            h => !(h.bagliFaturaId === id && ['tahsilat', 'odeme', 'cek_senet_alinan', 'cek_senet_verilen'].includes(h.islemTuru))
+          )
+        );
       }
     } catch (e) {
       console.error('Çek/senet durumu güncellenemedi:', e);
     }
-  }, [cekSenetler, addCariHareket]);
+  }, [cekSenetler]);
 
   // ==================== BANKA CRUD ====================
 
