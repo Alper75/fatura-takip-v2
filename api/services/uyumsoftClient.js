@@ -407,4 +407,101 @@ export class UyumsoftClient {
       return { success: false, message: this._extractFaultMessage(error) };
     }
   }
+
+  /**
+   * Alıcının GİB e-Fatura mükellefi olup olmadığını sorgular.
+   */
+  async checkGibUser(vknOrTckn) {
+    await this.init();
+    const clean = String(vknOrTckn || '').trim();
+    if (!clean || clean === '11111111111') {
+      return { isEInvoice: false, alias: null };
+    }
+    try {
+      if (typeof this.client.IsEInvoiceUserAsync !== 'function') {
+        return { isEInvoice: false, alias: null };
+      }
+      const [result] = await this.client.IsEInvoiceUserAsync({ vknTckn: clean, alias: '' });
+      const resVal = result?.IsEInvoiceUserResult;
+      const isUser = Boolean(resVal?.Value === true || resVal?.Value === 'true');
+      let alias = null;
+      if (isUser && typeof this.client.GetUserAliassesAsync === 'function') {
+        try {
+          const [aliasRes] = await this.client.GetUserAliassesAsync({ vknTckn: clean });
+          const raw = aliasRes?.GetUserAliassesResult?.Value?.ReceiverboxAliases?.AliasInfo;
+          const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+          alias = list[0]?.Alias || list[0]?.Name || null;
+        } catch {
+          alias = null;
+        }
+      }
+      return { isEInvoice: isUser, alias };
+    } catch (error) {
+      console.warn('[Uyumsoft] checkGibUser uyarısı:', this._extractFaultMessage(error));
+      return { isEInvoice: false, alias: null };
+    }
+  }
+
+  /**
+   * UBL-TR 1.2 XML faturasını Uyumsoft üzerinden gönderir (veya taslak kaydeder).
+   */
+  async sendDocument(xmlString, options = {}) {
+    await this.init();
+    const {
+      isEArchive = false,
+      targetAlias = null,
+      targetVkn = '',
+      targetTitle = '',
+      saveAsDraft = false
+    } = options;
+
+    try {
+      const invoiceInfo = {
+        LocalDocumentId: options.localDocumentId || undefined,
+        Scenario: isEArchive ? 'EArchive' : 'eInvoice',
+        Data: Buffer.from(xmlString, 'utf8').toString('base64'),
+        TargetCustomer: {
+          VknTckn: String(targetVkn || '').trim(),
+          Title: String(targetTitle || '').trim(),
+          Alias: isEArchive ? '' : (targetAlias || '')
+        }
+      };
+
+      const methodName = saveAsDraft ? 'SaveAsDraftAsync' : 'SendInvoiceAsync';
+      if (typeof this.client[methodName] !== 'function') {
+        return {
+          success: false,
+          message: `Uyumsoft SOAP istemcisinde ${methodName} metodu bulunamadı.`
+        };
+      }
+
+      const [result] = await this.client[methodName]({
+        invoices: {
+          InvoiceInfo: [invoiceInfo]
+        }
+      });
+
+      const key = saveAsDraft ? 'SaveAsDraftResult' : 'SendInvoiceResult';
+      const res = result?.[key];
+      const isSucc = Boolean(res?.IsSucceded === true || res?.IsSucceded === 'true');
+      const valArr = res?.Value?.InvoiceIdentities?.InvoiceIdentity || res?.Value;
+      const first = Array.isArray(valArr) ? valArr[0] : valArr;
+
+      if (isSucc) {
+        return {
+          success: true,
+          refId: first?.Id || first?.UUID || null,
+          invoiceNo: first?.Number || null,
+          message: res?.Message || 'Fatura Uyumsoft üzerinden gönderildi.'
+        };
+      }
+      return {
+        success: false,
+        message: res?.Message || 'Uyumsoft fatura gönderimi başarısız oldu.'
+      };
+    } catch (error) {
+      console.error('Uyumsoft sendDocument Error:', error);
+      return { success: false, message: this._extractFaultMessage(error) };
+    }
+  }
 }

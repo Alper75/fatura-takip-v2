@@ -13,6 +13,7 @@ router.post('/api/auto-sync/settings', authMiddleware, entegratorPerm, elogoCtrl
 router.post('/api/auto-sync/run-now', authMiddleware, entegratorPerm, elogoCtrl.runAutoSyncNow);
 router.get('/api/auto-sync/logs', authMiddleware, entegratorPerm, elogoCtrl.getAutoSyncLogs);
 router.post('/api/elogo/fatura-gonder/:id', authMiddleware, entegratorPerm, elogoCtrl.sendElogoInvoice);
+router.post('/api/uyumsoft/fatura-gonder/:id', authMiddleware, entegratorPerm, elogoCtrl.sendUyumsoftInvoice);
 router.get('/api/elogo/gelen-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getElogoGelenFaturalar);
 router.get('/api/elogo/giden-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getElogoGidenFaturalar);
 router.get('/api/uyumsoft/giden-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftGidenFaturalar);

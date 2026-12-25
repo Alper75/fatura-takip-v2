@@ -324,6 +324,161 @@ export async function sendElogoInvoice(req, res) {
   }
 }
 
+export async function sendUyumsoftInvoice(req, res) {
+  const faturaId = req.params.id;
+  const companyId = req.user.companyId;
+  const saveAsDraft = Boolean(req.body?.saveAsDraft);
+
+  try {
+    const settings = await getCompanySettings(companyId);
+    if (!settings.uyumsoft_username || !settings.uyumsoft_password) {
+      return res.status(400).json({ success: false, message: 'Uyumsoft entegratör ayarları eksik.' });
+    }
+
+    const rsFatura = await client.execute({
+      sql: 'SELECT * FROM satis_faturalari WHERE id = ? AND company_id = ?',
+      args: [faturaId, companyId]
+    });
+    if (rsFatura.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Fatura bulunamadı.' });
+    }
+    const faturaData = rsFatura.rows[0];
+
+    const rsCari = await client.execute({
+      sql: 'SELECT * FROM cariler WHERE id = ? AND company_id = ?',
+      args: [faturaData.cari_id, companyId]
+    });
+    const customer = rsCari.rows[0] || {};
+
+    const rsCompany = await client.execute({
+      sql: 'SELECT * FROM companies WHERE id = ?',
+      args: [companyId]
+    });
+    const supplier = rsCompany.rows[0] || {};
+
+    const rsItems = await client.execute({
+      sql: 'SELECT * FROM satis_fatura_kalemleri WHERE fatura_id = ?',
+      args: [faturaId]
+    }).catch(() => ({ rows: [] }));
+
+    const customerVkn = String(customer.vkn_tckn || faturaData.tc_vkn || '11111111111').trim();
+    const isIndividual = customerVkn.length === 11 && customerVkn !== '11111111111';
+
+    const uyumsoft = new UyumsoftClient(
+      settings.uyumsoft_username,
+      settings.uyumsoft_password,
+      settings.uyumsoft_is_test === 'true'
+    );
+
+    const gibUserCheck = await uyumsoft.checkGibUser(customerVkn);
+    const isEfaturaUser = Boolean(gibUserCheck?.isEInvoice);
+    const receiverAlias = gibUserCheck?.alias || null;
+
+    const requestedScenario = String(req.body?.profileId || faturaData.fatura_senaryo || '').toUpperCase();
+    const effectiveScenario = isEfaturaUser
+      ? (requestedScenario === 'TEMELFATURA' ? 'TEMELFATURA' : 'TICARIFATURA')
+      : 'EARSIVFATURA';
+    const docType = isEfaturaUser ? 'EINVOICE' : 'EARCHIVE';
+
+    const rawFaturaTipi = String(faturaData.fatura_tipi || 'SATIS').toUpperCase();
+    const hasTevkifat = Number(faturaData.tevkifat_tutari || 0) > 0 || Boolean(faturaData.tevkifat_kodu);
+    const effectiveFaturaTipi =
+      rawFaturaTipi === 'IADE' && hasTevkifat
+        ? 'TEVKIFATIADE'
+        : (rawFaturaTipi === 'SATIS' && hasTevkifat ? 'TEVKIFAT' : rawFaturaTipi);
+
+    const faturaObj = {
+      fatura_no: faturaData.fatura_no || `FAT${Date.now()}`,
+      fatura_tarihi: faturaData.fatura_tarihi || faturaData.tarih || new Date().toISOString(),
+      fatura_senaryo: effectiveScenario,
+      fatura_tipi: effectiveFaturaTipi,
+      para_birimi: String(faturaData.para_birimi || 'TRY').toUpperCase(),
+      doviz_kuru: Number(faturaData.doviz_kuru || 0),
+      kdv_orani: faturaData.kdv_orani !== undefined && faturaData.kdv_orani !== null ? Number(faturaData.kdv_orani) : 20,
+      tevkifat_orani: faturaData.tevkifat_orani,
+      tevkifat_kodu: faturaData.tevkifat_kodu,
+      istisna_kodu: faturaData.istisna_kodu || req.body?.istisnaKodu || '',
+      istisna_aciklamasi: faturaData.istisna_aciklamasi || req.body?.istisnaAciklamasi || '',
+      iade_fatura_no: faturaData.iade_edilen_fatura_id || req.body?.iadeFaturaNo || '',
+      iade_fatura_tarihi: req.body?.iadeFaturaTarihi || '',
+      toplam_tutar: Number(faturaData.matrah || faturaData.toplam_tutar || faturaData.alinan_ucret || 0),
+      toplam_kdv_tutar: Number(faturaData.kdv_tutari || faturaData.toplam_kdv || 0),
+      genel_toplam: Number(faturaData.alinan_ucret || faturaData.genel_toplam || 0)
+    };
+
+    const fullCustomerName = customer.unvan || `${faturaData.ad || ''} ${faturaData.soyad || ''}`.trim();
+    const customerObj = {
+      firma_adi: isIndividual ? '' : fullCustomerName,
+      ad: isIndividual ? (faturaData.ad || fullCustomerName.split(/\s+/).slice(0, -1).join(' ') || fullCustomerName) : '',
+      soyad: isIndividual ? (faturaData.soyad || fullCustomerName.split(/\s+/).slice(-1)[0] || '') : '',
+      vkn: customerVkn,
+      vergi_dairesi: customer.vergi_dairesi || '',
+      adres: customer.adres || faturaData.adres || '',
+      il: customer.il || '',
+      ilce: customer.ilce || ''
+    };
+
+    const supplierObj = {
+      firma_adi: supplier.name,
+      vkn: supplier.tax_no || '11111111111',
+      vergi_dairesi: supplier.tax_office || supplier.vergi_dairesi || 'Merkez',
+      adres: supplier.address || ''
+    };
+
+    const items = rsItems.rows.length > 0 ? rsItems.rows.map(row => ({
+      urun_adi: row.aciklama,
+      miktar: Number(row.miktar || 0),
+      birim: row.birim || 'C62',
+      birim_fiyat: Number(row.birim_fiyat || 0),
+      iskonto_tutari: Number(row.iskonto_tutari || 0),
+      kdv_orani: row.kdv_orani !== undefined && row.kdv_orani !== null ? Number(row.kdv_orani) : faturaObj.kdv_orani,
+      tevkifat_orani: row.tevkifat_orani || faturaData.tevkifat_orani,
+      tevkifat_kodu: row.tevkifat_kodu || faturaData.tevkifat_kodu
+    })) : [{
+      urun_adi: faturaData.aciklama || 'Satış Hizmet/Ürün Bedeli',
+      miktar: 1,
+      birim: 'C62',
+      birim_fiyat: Number(faturaData.matrah || faturaData.alinan_ucret || 0),
+      kdv_orani: faturaObj.kdv_orani,
+      tevkifat_orani: faturaData.tevkifat_orani,
+      tevkifat_kodu: faturaData.tevkifat_kodu
+    }];
+
+    const ettn = uuidv4();
+    const ublXml = UblBuilder.buildInvoiceXml(faturaObj, supplierObj, customerObj, items, ettn);
+
+    const sendRes = await uyumsoft.sendDocument(ublXml, {
+      isEArchive: !isEfaturaUser,
+      targetAlias: receiverAlias,
+      targetVkn: customerVkn,
+      targetTitle: fullCustomerName,
+      localDocumentId: faturaObj.fatura_no,
+      saveAsDraft
+    });
+
+    if (sendRes.success) {
+      await client.execute({
+        sql: 'UPDATE satis_faturalari SET gib_uuid = ? WHERE id = ? AND company_id = ?',
+        args: [sendRes.refId || ettn, faturaId, companyId]
+      });
+      return res.json({
+        success: true,
+        message: `Fatura Uyumsoft üzerinden (${docType} / ${effectiveScenario}${saveAsDraft ? ' - Taslak' : ''}) başarıyla gönderildi.`,
+        docType,
+        profileId: effectiveScenario,
+        invoiceTypeCode: effectiveFaturaTipi,
+        refId: sendRes.refId || ettn,
+        invoiceNo: sendRes.invoiceNo || faturaObj.fatura_no,
+        ettn
+      });
+    }
+    return res.status(500).json({ success: false, message: sendRes.message });
+  } catch (error) {
+    console.error('Uyumsoft fatura gönderim hatası:', error);
+    return res.status(500).json({ success: false, message: 'Fatura Uyumsoft üzerinden gönderilemedi.' });
+  }
+}
+
 export async function getElogoGelenFaturalar(req, res) {
   try {
     const companyId = req.user.companyId;

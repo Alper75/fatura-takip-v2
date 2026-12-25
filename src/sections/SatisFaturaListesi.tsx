@@ -166,6 +166,7 @@ export function SatisFaturaListesi() {
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
 
   const [sendingLogo, setSendingLogo] = useState<string | null>(null);
+  const [sendingUyumsoft, setSendingUyumsoft] = useState<string | null>(null);
 
   const handleSendToLogo = async (faturaId: string) => {
     setSendingLogo(faturaId);
@@ -178,9 +179,8 @@ export function SatisFaturaListesi() {
       });
       const data = await res.json();
       if (data.success) {
-        toast.success(data.message || 'Fatura başarıyla e-Fatura olarak iletildi!', { id: `elogo-${faturaId}` });
-        // Reload list
-        window.location.reload(); 
+        toast.success(data.message || 'Fatura başarıyla eLogo üzerinden iletildi!', { id: `elogo-${faturaId}` });
+        window.location.reload();
       } else {
         toast.error(data.message || 'Gönderim başarısız oldu.', { id: `elogo-${faturaId}` });
       }
@@ -189,6 +189,31 @@ export function SatisFaturaListesi() {
       toast.error('Sunucu ile iletişim kurulamadı.', { id: `elogo-${faturaId}` });
     } finally {
       setSendingLogo(null);
+    }
+  };
+
+  const handleSendToUyumsoft = async (faturaId: string) => {
+    setSendingUyumsoft(faturaId);
+    toast.loading('Uyumsoft\'a gönderiliyor...', { id: `uyumsoft-${faturaId}` });
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`/api/uyumsoft/fatura-gonder/${faturaId}`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success(data.message || 'Fatura başarıyla Uyumsoft üzerinden iletildi!', { id: `uyumsoft-${faturaId}` });
+        window.location.reload();
+      } else {
+        toast.error(data.message || 'Uyumsoft gönderimi başarısız oldu.', { id: `uyumsoft-${faturaId}` });
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error('Sunucu ile iletişim kurulamadı.', { id: `uyumsoft-${faturaId}` });
+    } finally {
+      setSendingUyumsoft(null);
     }
   };
 
@@ -931,17 +956,33 @@ export function SatisFaturaListesi() {
                             <Edit className="w-4 h-4" />
                           </Button>
 
-                          {/* Logo'ya Gönder */}
+                          {/* eLogo'ya Gönder */}
                           <Button
                             variant="ghost"
                             size="sm"
                             onClick={() => handleSendToLogo(fatura.id)}
-                            disabled={sendingLogo === fatura.id}
+                            disabled={sendingLogo === fatura.id || sendingUyumsoft === fatura.id}
                             className="text-slate-400 hover:text-orange-600 hover:bg-orange-50"
-                            title="e-Fatura Gönder (Logo)"
+                            title="eLogo ile Gönder (e-Fatura / e-Arşiv)"
                           >
                             {sendingLogo === fatura.id ? (
                               <div className="w-4 h-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <Send className="w-4 h-4" />
+                            )}
+                          </Button>
+
+                          {/* Uyumsoft'a Gönder */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleSendToUyumsoft(fatura.id)}
+                            disabled={sendingUyumsoft === fatura.id || sendingLogo === fatura.id}
+                            className="text-slate-400 hover:text-sky-600 hover:bg-sky-50"
+                            title="Uyumsoft ile Gönder (e-Fatura / e-Arşiv)"
+                          >
+                            {sendingUyumsoft === fatura.id ? (
+                              <div className="w-4 h-4 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
                             ) : (
                               <Send className="w-4 h-4" />
                             )}
