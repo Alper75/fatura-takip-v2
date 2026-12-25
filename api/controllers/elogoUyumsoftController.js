@@ -199,42 +199,91 @@ export async function sendElogoInvoice(req, res) {
       args: [faturaId]
     }).catch(() => ({ rows: [] }));
 
+    const customerVkn = String(customer.vkn_tckn || faturaData.tc_vkn || '11111111111').trim();
+    const isIndividual = customerVkn.length === 11 && customerVkn !== '11111111111';
+
+    // eLogo Client — önce GİB e-Fatura mükellefiyetini sorgula (e-Fatura vs e-Arşiv otomatik ayrım)
+    const elogo = new ElogoClient(settings.elogo_username, settings.elogo_password, settings.elogo_is_test === 'true');
+    let receiverAlias = null;
+    let isEfaturaUser = false;
+    try {
+      const gibUserCheck = await elogo.checkGibUser(customerVkn);
+      if (gibUserCheck?.isEInvoice) {
+        isEfaturaUser = true;
+        receiverAlias = gibUserCheck.alias || null;
+      }
+    } catch (chkErr) {
+      console.warn('[eLogo] checkGibUser uyarısı, varsayılan senaryo kullanılacak:', chkErr.message);
+    }
+
+    const requestedScenario = String(req.body?.profileId || faturaData.fatura_senaryo || '').toUpperCase();
+    const effectiveScenario = isEfaturaUser
+      ? (requestedScenario === 'TEMELFATURA' ? 'TEMELFATURA' : 'TICARIFATURA')
+      : 'EARSIVFATURA';
+    const docType = isEfaturaUser ? 'EINVOICE' : 'EARCHIVE';
+
+    const rawFaturaTipi = String(faturaData.fatura_tipi || 'SATIS').toUpperCase();
+    const hasTevkifat = Number(faturaData.tevkifat_tutari || 0) > 0 || Boolean(faturaData.tevkifat_kodu);
+    const effectiveFaturaTipi =
+      rawFaturaTipi === 'IADE' && hasTevkifat
+        ? 'TEVKIFATIADE'
+        : (rawFaturaTipi === 'SATIS' && hasTevkifat ? 'TEVKIFAT' : rawFaturaTipi);
+
     const faturaObj = {
       fatura_no: faturaData.fatura_no || `FAT${Date.now()}`,
       fatura_tarihi: faturaData.fatura_tarihi || faturaData.tarih || new Date().toISOString(),
-      fatura_senaryo: 'TICARIFATURA',
-      para_birimi: 'TRY',
+      fatura_senaryo: effectiveScenario,
+      fatura_tipi: effectiveFaturaTipi,
+      para_birimi: String(faturaData.para_birimi || 'TRY').toUpperCase(),
+      doviz_kuru: Number(faturaData.doviz_kuru || 0),
+      kdv_orani: faturaData.kdv_orani !== undefined && faturaData.kdv_orani !== null ? Number(faturaData.kdv_orani) : 20,
+      tevkifat_orani: faturaData.tevkifat_orani,
+      tevkifat_kodu: faturaData.tevkifat_kodu,
+      istisna_kodu: faturaData.istisna_kodu || req.body?.istisnaKodu || '',
+      istisna_aciklamasi: faturaData.istisna_aciklamasi || req.body?.istisnaAciklamasi || '',
+      iade_fatura_no: faturaData.iade_edilen_fatura_id || req.body?.iadeFaturaNo || '',
+      iade_fatura_tarihi: req.body?.iadeFaturaTarihi || '',
       toplam_tutar: Number(faturaData.matrah || faturaData.toplam_tutar || faturaData.alinan_ucret || 0),
       toplam_kdv_tutar: Number(faturaData.kdv_tutari || faturaData.toplam_kdv || 0),
       genel_toplam: Number(faturaData.alinan_ucret || faturaData.genel_toplam || 0)
     };
 
+    const fullCustomerName = customer.unvan || `${faturaData.ad || ''} ${faturaData.soyad || ''}`.trim();
     const customerObj = {
-      firma_adi: customer.unvan || `${faturaData.ad || ''} ${faturaData.soyad || ''}`.trim(),
-      vkn: customer.vkn_tckn || faturaData.tc_vkn,
-      vergi_dairesi: customer.vergi_dairesi,
-      adres: customer.adres || faturaData.adres,
-      il: customer.il,
-      ilce: customer.ilce
+      firma_adi: isIndividual ? '' : fullCustomerName,
+      ad: isIndividual ? (faturaData.ad || fullCustomerName.split(/\s+/).slice(0, -1).join(' ') || fullCustomerName) : '',
+      soyad: isIndividual ? (faturaData.soyad || fullCustomerName.split(/\s+/).slice(-1)[0] || '') : '',
+      vkn: customerVkn,
+      vergi_dairesi: customer.vergi_dairesi || '',
+      adres: customer.adres || faturaData.adres || '',
+      il: customer.il || '',
+      ilce: customer.ilce || ''
     };
 
     const supplierObj = {
       firma_adi: supplier.name,
       vkn: supplier.tax_no || '11111111111',
-      vergi_dairesi: 'Merkez',
-      adres: supplier.address
+      vergi_dairesi: supplier.tax_office || supplier.vergi_dairesi || 'Merkez',
+      adres: supplier.address || ''
     };
 
     const items = rsItems.rows.length > 0 ? rsItems.rows.map(row => ({
       urun_adi: row.aciklama,
       miktar: Number(row.miktar || 0),
+      birim: row.birim || 'C62',
       birim_fiyat: Number(row.birim_fiyat || 0),
-      kdv_orani: Number(row.kdv_orani || 0)
+      iskonto_tutari: Number(row.iskonto_tutari || 0),
+      kdv_orani: row.kdv_orani !== undefined && row.kdv_orani !== null ? Number(row.kdv_orani) : faturaObj.kdv_orani,
+      tevkifat_orani: row.tevkifat_orani || faturaData.tevkifat_orani,
+      tevkifat_kodu: row.tevkifat_kodu || faturaData.tevkifat_kodu
     })) : [{
       urun_adi: faturaData.aciklama || 'Satış Hizmet/Ürün Bedeli',
       miktar: 1,
+      birim: 'C62',
       birim_fiyat: Number(faturaData.matrah || faturaData.alinan_ucret || 0),
-      kdv_orani: Number(faturaData.kdv_orani || 20)
+      kdv_orani: faturaObj.kdv_orani,
+      tevkifat_orani: faturaData.tevkifat_orani,
+      tevkifat_kodu: faturaData.tevkifat_kodu
     }];
 
     const ettn = uuidv4();
@@ -247,10 +296,7 @@ export async function sendElogoInvoice(req, res) {
     const zipBuffer = zip.toBuffer();
     const zipBase64 = zipBuffer.toString('base64');
 
-    // eLogo Client
-    const docType = faturaObj.fatura_senaryo === 'EARSIVFATURA' ? 'EARCHIVE' : 'EINVOICE';
-    const elogo = new ElogoClient(settings.elogo_username, settings.elogo_password, settings.elogo_is_test === 'true');
-    const sendRes = await elogo.sendDocument(docType, zipBase64, `${faturaObj.fatura_no}.zip`).finally(() => {
+    const sendRes = await elogo.sendDocument(docType, zipBase64, `${faturaObj.fatura_no}.zip`, receiverAlias).finally(() => {
       elogo.logout().catch(() => { });
     });
 
@@ -259,7 +305,15 @@ export async function sendElogoInvoice(req, res) {
         sql: 'UPDATE satis_faturalari SET gib_uuid = ? WHERE id = ? AND company_id = ?',
         args: [ettn, faturaId, companyId]
       });
-      return res.json({ success: true, message: 'Fatura eLogo üzerinden başarıyla gönderildi.', refId: sendRes.refId, ettn });
+      return res.json({
+        success: true,
+        message: `Fatura eLogo üzerinden (${docType} / ${effectiveScenario}) başarıyla gönderildi.`,
+        docType,
+        profileId: effectiveScenario,
+        invoiceTypeCode: effectiveFaturaTipi,
+        refId: sendRes.refId,
+        ettn
+      });
     } else {
       return res.status(500).json({ success: false, message: sendRes.message });
     }
