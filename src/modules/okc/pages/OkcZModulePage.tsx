@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ScanText,
   Upload,
+  Camera,
   Sparkles,
   FileSpreadsheet,
   FileDown,
@@ -39,6 +40,7 @@ import {
   exportOkcToSinglePdf,
 } from '../utils/okcLucaExport';
 import { OkcDetailDrawer } from '../components/OkcDetailDrawer';
+import { ReceiptCameraScannerModal } from '../components/ReceiptCameraScannerModal';
 
 const round2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
 const formatTL = (v: number) =>
@@ -92,6 +94,7 @@ export function OkcZModulePage() {
   const [progress, setProgress] = useState<OkcOcrProgress | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   // Filters & Selection
   const [search, setSearch] = useState('');
@@ -603,6 +606,16 @@ export function OkcZModulePage() {
           <Button variant="outline" size="sm" onClick={handleCreateManual}>
             <Plus className="w-4 h-4 mr-1.5" />
             Manuel Kayıt
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsCameraOpen(true)}
+            disabled={isProcessing}
+            className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+          >
+            <Camera className="w-4 h-4 mr-1.5" />
+            Kamerayla Tara
           </Button>
           <Button
             size="sm"
@@ -1202,6 +1215,11 @@ export function OkcZModulePage() {
           </div>
         </div>
       )}
+      <ReceiptCameraScannerModal
+        open={isCameraOpen}
+        onClose={() => setIsCameraOpen(false)}
+        onCapture={(file) => void processFiles([file])}
+      />
     </div>
   );
 }
