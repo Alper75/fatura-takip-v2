@@ -60,6 +60,8 @@ export function parseTrNumber(raw: string): number {
 function extractAmountsFromLine(line: string): number[] {
   const cleaned = line
     .replace(/[¥￥]/g, '*')
+    // "%10.00", "%20", "%01" gibi KDV oranlarını parasal tutar sanma!
+    .replace(/%\s*\d{1,2}(?:[.,]\d{1,2})?\b/g, ' ')
     .replace(/(\d)[.,]{2}(\d{3})\b/g, '$1.$2')
     .replace(/(\d)[.,]\s+(\d{2})\b/g, '$1,$2')
     .replace(/([*xX]\d{1,5})\s+(\d{2})(?!\d)/g, '$1,$2');
@@ -163,14 +165,19 @@ function extractKdvRateFromLine(upperLine: string, hasAmount: boolean): 0 | 1 | 
 
 export function detectDocumentType(rawText: string, hint?: OkcBelgeTipi): OkcBelgeTipi {
   const upper = (rawText || '').toLocaleUpperCase('tr-TR');
-  // Normal her ÖKC fişinin altında EKÜ NO ve Z NO yazar; FİŞ NO / BİLGİ FİŞİ / PARA ÜSTÜ varsa kesinlikle ÖKC fişidir!
-  const strongReceiptSignals = /F[İI][ŞS]\s*N[O0ÜU]|B[İI]LG[İI]\s*F[İI][ŞS][İI]|PARA\s*[ÜU]ST[ÜU]|E-ARS[İI]V\s*FATURA/.test(upper);
+  // Normal her ÖKC fişinin altında EKÜ NO ve Z NO yazar; FİŞ NO / BİLGİ FİŞİ / PARA ÜSTÜ varsa genelde ÖKC fişidir!
+  const strongReceiptSignals = /B[İI]LG[İI]\s*F[İI][ŞS][İI]|PARA\s*[ÜU]ST[ÜU]|E-ARS[İI]V\s*FATURA/.test(upper);
   const strongZSignals = [
     /Z\s*[-:]?\s*RAPORU/,
+    /[O0]T[O0]MAT[İI]K\s*Z\s*RPR/,
     /G[ÜU]N\s*SONU\s*RAPOR/,
+    /G[ÜU]NL[ÜU]K\s*F[İI][ŞS]\s*D[ÖO]K[ÜU]M/,
+    /MAL[İI]\s*BELLEK/,
     /MAL[İI]\s*RAPOR/,
     /G[ÜU]NL[ÜU]K\s*TOPLAM/,
-    /K[ÜU]M[ÜU]LAT[İI]F/,
+    /K[ÜU]M[ÜU]LAT[İI]F|K[ÜU]MSAT|KUMSAT/,
+    /SATI[ŞS]\s*TOPLAMI|TOPSAT/,
+    /BELGE\s*T[İI]PLER[İI]/,
     /Z\s*SAYACI/,
   ];
   const zScore = strongZSignals.reduce((acc, rx) => acc + (rx.test(upper) ? 1 : 0), 0);
@@ -236,7 +243,8 @@ export function parseTurkishReceiptText(
 
   const zMatch =
     rawText.match(/Z\s*[-]?\s*(?:NO|RAPOR\s*NO|SAYACI)\s*[:.#]?\s*([0-9A-Z-]{1,12})/i) ||
-    rawText.match(/(?:^|\n)\s*Z\s*[-–—]{1,3}\s*(\d{1,12})\b/i);
+    rawText.match(/(?:^|\n)\s*Z\s*[-–—]{1,3}\s*(\d{1,12})\b/i) ||
+    (belgeTipi === 'z_raporu' ? rawText.match(/RAPOR\s*NO\s*[:.#]?\s*(\d{1,12})\b/i) : null);
   if (zMatch) zNo = zMatch[1].trim();
 
   const ekuMatch = rawText.match(/EK[ÜU]\s*(?:NO)?\s*[:.#]?\s*([0-9A-Z-]{1,14})/i);
@@ -290,14 +298,33 @@ export function parseTurkishReceiptText(
   let zPercentKdv10 = 0;
   let zPercentKdv20 = 0;
 
+  let zSection: 'header' | 'daily' | 'kdv' | 'dept' | 'payment' | 'docTypes' | 'counters' = 'header';
+  let topTotalsCandidates: number[] = [];
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const u = line.toLocaleUpperCase('tr-TR');
     const lineAmount = extractAmountFromLine(line);
     const nextLineAmt = i + 1 < lines.length ? extractAmountFromLine(lines[i + 1]) : 0;
+    const nextLineIsToplam = i + 1 < lines.length && /^\s*T[O0]P(LAM|LAN)\b/i.test(lines[i + 1]);
 
-    // Kümülatif satırları (KÜMSAT, KÜMKDV, KÜMÜLATİF) kesinlikle atla!
-    if (/K[ÜU]M\s*SAT|K[ÜU]M\s*KDV|K[ÜU]M[ÜU]LAT[İI]F/.test(u)) {
+    // Kümülatif ve Mali Bellek satırlarını kesinlikle atla!
+    if (/K[ÜU]M\s*SAT|K[ÜU]M\s*KDV|K[ÜU]M[ÜU]LAT[İI]F|MAL[İI]\s*BELLEK/.test(u)) {
+      continue;
+    }
+
+    // Z Raporu bölüm başlıkları (Hugin / Beko / Ingenico / Profilo / PayGo)
+    if (belgeTipi === 'z_raporu') {
+      if (/G[ÜU]NL[ÜU]K\s*F[İI][ŞS]\s*D[ÖO]K/.test(u)) { zSection = 'daily'; continue; }
+      if (/KDV\s*B[İI]LG[İI]LER/.test(u) && lineAmount === 0) { zSection = 'kdv'; continue; }
+      if (/DEPAR[TY][MH]AN\s*B[İI]LG/.test(u)) { zSection = 'dept'; continue; }
+      if (/[ÖO]DE[MH]E\s*B[İI]LG/.test(u)) { zSection = 'payment'; continue; }
+      if (/BELGE\s*T[İI]PLER/.test(u)) { zSection = 'docTypes'; continue; }
+      if (/SAYA[ÇC]LAR/.test(u)) { zSection = 'counters'; continue; }
+    }
+
+    // Sayaçlar bölümünü atla (ARTTIRIM, İNDİRİM, DÜZELTME = 0)
+    if (zSection === 'counters') {
       continue;
     }
 
@@ -345,35 +372,44 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Toplam KDV (TOPKDV, T0PKDV, TOPKOV, T.KDV, KDV TOPLAM, KDV *584,77)
+    // Toplam KDV (TOPKDV, T0PKDV, TOPKOV, T.KDV, KDV TOPLAM, -KDV TOPLAMI, KDV *584,77)
     const isTopKdv =
-      /T[O0]P\.?\s*KD[VUY]|T[O0]PK[O0]V|T[O0]PLAM\s*KDV|KDV\s*T[O0]PLAM|G[ÜU]NL[ÜU]K\s*KDV|KDV\s*TUTAR|^KDV\s*[:*]/i.test(u) &&
+      /(?:^|[-•]\s*)T[O0]P\.?\s*KD[VUY]|T[O0]PK[O0]V|T[O0]PLAM\s*KDV|KDV\s*T[O0]PLAM[Iİ]?|G[ÜU]NL[ÜU]K\s*KDV|KDV\s*TUTAR|^KDV\s*[:*]/i.test(u) &&
       !/%/.test(u);
     if (isTopKdv) {
-      if (lineAmount > 0) kdvTutari = Math.max(kdvTutari, lineAmount);
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      // RapidOCR satır kaymasında -KDV TOPLAMI yanına genel toplam (8.666,56) gelebilir -> mevcut KDV'yi ezme!
+      const alreadyPlausibleKdv = kdvTutari > 0 && val > kdvTutari * 4;
+      if (val > 0 && !alreadyPlausibleKdv) kdvTutari = Math.max(kdvTutari, val);
       continue;
     }
 
-    // Genel Toplam / Günlük Toplam (TOPLAM, TOPSAT, NET SATIŞ, BRÜT SATIŞ, KASA ... TOP)
+    // Genel Toplam / Günlük Toplam (TOPLAM, TOPLAN, TOPSAT, SATIŞ TOPLAMI, NET SATIŞ, BRÜT SATIŞ, KASA ... TOP)
+    // ÖNEMLİ: Z raporunun DEPARTMAN / ÖDEME bölümlerindeki ara "TOPLAM" satırlarını genel toplam yapma!
     if (
-      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)[TY][O0]PLAM|T[O0]P\.?\s*SAT|T[O0]PLAM\s*SATI[ŞS]|NET\s*SATI[ŞS]|BR[ÜU]T\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM|^TOP\s+[*xX]?\d/.test(u) &&
+      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)[TY][O0]P(?:LAM|LAN)|SATI[ŞS]\s*T[O0]PLAM[Iİ]?|T[O0]P\.?\s*SAT|T[O0]PLAM\s*SATI[ŞS]|NET\s*SATI[ŞS]|BR[ÜU]T\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM|^TOP\s+[*xX]?\d/.test(u) &&
       !/ARA\s*T[O0]PLAM|KDV|K[ÜU]M|BELGE|ADET|[İI]PTAL/.test(u)
     ) {
       const val = lineAmount > 0 ? lineAmount : nextLineAmt;
-      if (val > 0) toplamTutar = val;
+      if (val > 0 && zSection !== 'dept' && zSection !== 'payment') {
+        toplamTutar = val;
+        topTotalsCandidates.push(val);
+      }
       continue;
     }
 
     // QR Kart / TR Karekod (ayrı topla, sonra Kredi Kartı POS ile birleştir)
     if (/QR\s*KAR[TI]|TR\s*KAREKOD|KAREKOD/.test(u)) {
-      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      const nextIsOtherPay = i + 1 < lines.length && /NAK[İI]T|D[İI][ĞG]ER|GARANT[İI]|AKBANK|YAPI\s*KRED[İI]|KASA\s*KRED/i.test(lines[i + 1]);
+      const val = lineAmount > 0 ? lineAmount : (nextLineIsToplam || !nextIsOtherPay ? nextLineAmt : 0);
       if (val > 0) qrKartTutar = Math.max(qrKartTutar, val);
       continue;
     }
 
-    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ KARTI, KASA KREDİ / KASAKREDI vb.)
-    if (BANK_POS_RX.test(u)) {
-      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ, KASA KREDİ / KASAKREDI vb.)
+    if (BANK_POS_RX.test(u) || (zSection === 'payment' && /\bKRED[İI1]\b/.test(u)) || (zSection === 'docTypes' && /^-?\s*KRED[İI1]\b/.test(u))) {
+      const nextIsOtherPay = i + 1 < lines.length && /NAK[İI]T|KAREKOD|D[İI][ĞG]ER|KASA\s*\(/i.test(lines[i + 1]);
+      const val = lineAmount > 0 ? lineAmount : (nextLineIsToplam || !nextIsOtherPay ? nextLineAmt : 0);
       if (val > 0) {
         krediBankaTutar = Math.max(krediBankaTutar, val);
       }
@@ -382,7 +418,7 @@ export function parseTurkishReceiptText(
 
     // Yemek Kartı
     if (/MULTINET|SODEXO|TICKET|METROPOL|SETCARD|YEMEK\s*KART|EDENRED|PLUXEE/.test(u)) {
-      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      const val = lineAmount > 0 ? lineAmount : (nextLineIsToplam ? nextLineAmt : 0);
       if (val > 0) yemekKartiTutar = round2(yemekKartiTutar + val);
       continue;
     }
@@ -393,9 +429,10 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Nakit (NAKIT TAHSILAT / KASA NAKIT / ASA NAKIT -> tutar bir alt satırda olabilir!)
+    // Nakit (NAKIT TAHSILAT / KASA NAKIT / ASA NAKIT / ÖDEME NAKİT -> tutar bir alt satırda olabilir!)
     if (/(?:NAK[İI]T|PE[ŞS][İI]N|ASA\s*NAK[İI]T)/.test(u) && !/KASA\s*\(NAK/.test(u)) {
-      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      const nextIsOtherPay = i + 1 < lines.length && /KRED[İI1]|KAREKOD|D[İI][ĞG]ER|POS/i.test(lines[i + 1]);
+      const val = lineAmount > 0 ? lineAmount : (nextLineIsToplam || !nextIsOtherPay ? nextLineAmt : 0);
       if (val > 0) nakitTutar = Math.max(nakitTutar, val);
       continue;
     }
@@ -436,8 +473,33 @@ export function parseTurkishReceiptText(
     }
   }
 
+  // Z raporunda birden fazla toplam satırı varsa (GÜNLÜK TOPLAM, KDV TOPLAM, SATIŞ TOPLAMI)
+  // son satıra körü körüne güvenme; KDV oranıyla uyumlu en yüksek/sık tekrar eden tutarı seç!
+  if (belgeTipi === 'z_raporu' && topTotalsCandidates.length > 0) {
+    const freq = new Map<string, { val: number; count: number }>();
+    for (const v of topTotalsCandidates) {
+      const k = v.toFixed(2);
+      const prev = freq.get(k) || { val: v, count: 0 };
+      prev.count++;
+      freq.set(k, prev);
+    }
+    const sortedZ = Array.from(freq.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return b.val - a.val;
+    });
+    const bestZ = sortedZ.find((c) => c.val >= Math.max(kdvTutari, 0) * 5.2) || sortedZ[0];
+    if (bestZ) toplamTutar = bestZ.val;
+  }
+
   // Banka Kredi Kartı + QR Kart / TR Karekod toplamı
-  krediKartiTutar = round2(krediBankaTutar + qrKartTutar);
+  // (BELGE TİPLERİ altındaki -KREDI bazen QR'ı zaten içerir: 8.174,20 + 207,00 = 8.381,20!)
+  krediKartiTutar =
+    topTotalsCandidates.length > 0 &&
+    krediBankaTutar > 0 &&
+    qrKartTutar > 0 &&
+    krediBankaTutar + qrKartTutar > Math.max(...topTotalsCandidates) + 0.5
+      ? krediBankaTutar
+      : round2(krediBankaTutar + qrKartTutar);
 
   // Z raporunda "%01 KDV" gibi açık KDV satırları okunduysa ve toplam KDV boşsa topla
   const zPercentKdvSum = round2(zPercentKdv1 + zPercentKdv10 + zPercentKdv20);
@@ -606,6 +668,7 @@ export function parseTurkishReceiptText(
   }
 
   // Tek bir KDV oranı tespit edildiyse ve kova boşsa TOPLAM'ı 1.01 / 1.10 / 1.20'ye bölerek Matrah + KDV üret
+  // (Z raporunda basılı TOPKDV tek oranla tutarlıysa kuruşu kuruşuna basılı değeri koru!)
   if (multiKdvSum === 0 && toplamTutar > 0 && detectedRates.size === 1) {
     const singleRate = Array.from(detectedRates)[0];
     if (singleRate === 0) calcBucketsFromGross(toplamTutar, 0, 0, 0);
@@ -613,7 +676,19 @@ export function parseTurkishReceiptText(
     else if (singleRate === 10) calcBucketsFromGross(0, 0, toplamTutar, 0);
     else if (singleRate === 20) calcBucketsFromGross(0, 0, 0, toplamTutar);
     multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
-    if (kdvTutari <= 0) kdvTutari = multiKdvSum;
+    const keepPrintedSingleZ =
+      belgeTipi === 'z_raporu' &&
+      kdvTutari > 0 &&
+      multiKdvSum > 0 &&
+      Math.abs(kdvTutari - multiKdvSum) <= Math.max(0.5, kdvTutari * 0.02);
+    if (keepPrintedSingleZ) {
+      if (singleRate === 1) { kdv1Tutar = kdvTutari; kdv1Matrah = round2(Math.max(0, toplamTutar - kdvTutari)); }
+      else if (singleRate === 10) { kdv10Tutar = kdvTutari; kdv10Matrah = round2(Math.max(0, toplamTutar - kdvTutari)); }
+      else if (singleRate === 20) { kdv20Tutar = kdvTutari; kdv20Matrah = round2(Math.max(0, toplamTutar - kdvTutari)); }
+      multiKdvSum = kdvTutari;
+    } else if (kdvTutari <= 0) {
+      kdvTutari = multiKdvSum;
+    }
   }
 
   const matrah = toplamTutar > 0 ? round2(Math.max(0, toplamTutar - kdvTutari)) : 0;
