@@ -88,6 +88,43 @@ function mapRow(row) {
   };
 }
 
+// Sunucu içi ücretsiz RapidOCR (PaddleOCR PP-OCRv4) proxy uç noktası
+router.post('/api/okc/local-ocr', authMiddleware, anyOkcPermission, async (req, res) => {
+  const imageDataUrl = req.body?.imageDataUrl || '';
+  if (!imageDataUrl || typeof imageDataUrl !== 'string') {
+    return res.status(400).json({ success: false, message: 'Görsel verisi gerekli.' });
+  }
+  const ocrUrl = process.env.OCR_SERVICE_URL || 'http://127.0.0.1:8088/ocr';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const resp = await fetch(ocrUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: imageDataUrl }),
+        signal: controller.signal
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ success: false, fallback: true, message: `OCR servisi HTTP ${resp.status}` });
+      }
+      const data = await resp.json();
+      if (!data?.success) {
+        return res.status(502).json({ success: false, fallback: true, message: data?.message || 'OCR yanıtı başarısız' });
+      }
+      return res.json(data);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    return res.status(503).json({
+      success: false,
+      fallback: true,
+      message: `Sunucu OCR erişilemiyor: ${err.message}`
+    });
+  }
+});
+
 // Liste
 router.get('/api/okc-records', authMiddleware, anyOkcPermission, async (req, res) => {
   try {

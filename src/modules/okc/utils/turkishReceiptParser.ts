@@ -59,6 +59,7 @@ export function parseTrNumber(raw: string): number {
  */
 function extractAmountsFromLine(line: string): number[] {
   const cleaned = line
+    .replace(/[¥￥]/g, '*')
     .replace(/(\d)[.,]{2}(\d{3})\b/g, '$1.$2')
     .replace(/(\d)[.,]\s+(\d{2})\b/g, '$1,$2')
     .replace(/([*xX]\d{1,5})\s+(\d{2})(?!\d)/g, '$1,$2');
@@ -188,7 +189,7 @@ export interface ParsedReceiptDraft extends Partial<OkcRecord> {
   vknValid: boolean;
 }
 
-const BANK_POS_RX = /K\.?\s*KART|KRED[İI]\s*KART|BANKA\s*KART|KASA\s*KRED[İI]|QR\s*KART|TR\s*KAREKOD|KAREKOD|POS\s*T[O0]PLAM|VISA|MASTERCARD|TEMASSIZ|ORTAK\s*POS|YAPI\s*KRED[İI]|GARANT[İI]|AKBANK|[İI][ŞS]\s*BANK|Z[İI]RAAT|HALKBANK|VAKIFBANK|QNB|F[İI]NANSBANK|DEN[İI]ZBANK|\bTEB\b|ENPARA|WORLD|BONUS|MAXIMUM|AXESS|PARAF/;
+const BANK_POS_RX = /K\.?\s*KART|KRED[İI]\s*KART|BANKA\s*KART|KASA\s*KRED[İI1]|QR\s*KAR[TI]|TR\s*KAREKOD|KAREKOD|POS\s*T[O0]PLAM|VISA|MASTERCARD|TEMASSIZ|ORTAK\s*POS|YAPI\s*KRED[İI]|GARANT[İI]|AKBANK|[İI][ŞS]\s*BANK|Z[İI]RAAT|HALKBANK|VAKIFBANK|QNB|F[İI]NANSBANK|DEN[İI]ZBANK|\bTEB\b|ENPARA|WORLD|BONUS|MAXIMUM|AXESS|PARAF/;
 
 /**
  * Türkçe ÖKC Perakende Fişi ve Z Raporu yerel ayrıştırıcısı.
@@ -364,13 +365,13 @@ export function parseTurkishReceiptText(
     }
 
     // QR Kart / TR Karekod (ayrı topla, sonra Kredi Kartı POS ile birleştir)
-    if (/QR\s*KART|TR\s*KAREKOD|KAREKOD/.test(u)) {
+    if (/QR\s*KAR[TI]|TR\s*KAREKOD|KAREKOD/.test(u)) {
       const val = lineAmount > 0 ? lineAmount : nextLineAmt;
       if (val > 0) qrKartTutar = Math.max(qrKartTutar, val);
       continue;
     }
 
-    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ KARTI, KASA KREDİ vb.)
+    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ KARTI, KASA KREDİ / KASAKREDI vb.)
     if (BANK_POS_RX.test(u)) {
       const val = lineAmount > 0 ? lineAmount : nextLineAmt;
       if (val > 0) {
@@ -392,8 +393,8 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Nakit (NAKIT TAHSILAT / ** KASA NAKIT ** -> tutar bir alt satırda olabilir!)
-    if (/NAK[İI]T|PE[ŞS][İI]N/.test(u) && !/KASA\s*\(NAK/.test(u)) {
+    // Nakit (NAKIT TAHSILAT / KASA NAKIT / ASA NAKIT -> tutar bir alt satırda olabilir!)
+    if (/(?:NAK[İI]T|PE[ŞS][İI]N|ASA\s*NAK[İI]T)/.test(u) && !/KASA\s*\(NAK/.test(u)) {
       const val = lineAmount > 0 ? lineAmount : nextLineAmt;
       if (val > 0) nakitTutar = Math.max(nakitTutar, val);
       continue;
@@ -696,6 +697,19 @@ export function parseTurkishReceiptText(
   } else {
     if (belgeTipi === 'z_raporu' && toplamTutar > 0 && nakitTutar === 0 && krediKartiTutar > 0 && krediKartiTutar < toplamTutar) {
       nakitTutar = round2(Math.max(0, toplamTutar - krediKartiTutar - yemekKartiTutar));
+    }
+    // Ödeme kanalında "*" -> "1" yapışması nedeniyle toplamın çok üzerinde okunduysa düzelt
+    if (toplamTutar > 0 && nakitTutar > toplamTutar * 1.15) {
+      const ns = nakitTutar.toFixed(2);
+      if (ns.startsWith('1') && parseFloat(ns.slice(1)) <= toplamTutar + 0.5) {
+        nakitTutar = round2(parseFloat(ns.slice(1)));
+      }
+    }
+    if (toplamTutar > 0 && krediKartiTutar > toplamTutar * 1.15) {
+      const ks = krediKartiTutar.toFixed(2);
+      if (ks.startsWith('1') && parseFloat(ks.slice(1)) <= toplamTutar + 0.5) {
+        krediKartiTutar = round2(parseFloat(ks.slice(1)));
+      }
     }
     const activeChannels = [nakitTutar > 0, krediKartiTutar > 0, yemekKartiTutar > 0].filter(Boolean).length;
     if (activeChannels > 1) odemeYontemi = 'KARMA';

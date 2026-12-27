@@ -258,16 +258,7 @@ export function OkcZModulePage() {
             fileName: subLabel,
             stage: 'yerel_ocr',
             percent: 22,
-            message: 'Tarayıcı içi yerel Türkçe OCR çalışıyor (0 maliyet)...',
-          });
-
-          const ocr1 = await runLocalOcr(pre.ocrDataUrl, (pct, statusText) => {
-            setProgress({
-              fileName: subLabel,
-              stage: 'yerel_ocr',
-              percent: Math.max(22, Math.min(72, 22 + Math.round(pct * 0.5))),
-              message: statusText,
-            });
+            message: 'Sunucu PaddleOCR (PP-OCRv4, 0 maliyet) çalışıyor...',
           });
 
           const forcedType: OkcBelgeTipi | undefined =
@@ -277,14 +268,51 @@ export function OkcZModulePage() {
               ? 'z_raporu'
               : undefined;
 
-          let draft = parseTurkishReceiptText(ocr1.text, ocr1.confidence, {
+          // 1. Öncelik: Sunucu içi ücretsiz RapidOCR (PaddleOCR PP-OCRv4) — ham renkli görüntü ile!
+          let serverOcrUsed = false;
+          let draft: ReturnType<typeof parseTurkishReceiptText>;
+          let ocr1: { text: string; confidence: number } = { text: '', confidence: 0 };
+
+          try {
+            const srvRes = await apiFetch('/api/okc/local-ocr', {
+              method: 'POST',
+              body: JSON.stringify({ imageDataUrl: subImages[sIdx] }),
+            });
+            if (srvRes?.success && typeof srvRes.text === 'string' && srvRes.text.trim().length > 0) {
+              serverOcrUsed = true;
+              ocr1 = {
+                text: srvRes.text,
+                confidence: Math.round(Number(srvRes.confidence) || 85),
+              };
+            }
+          } catch {
+            // Sunucu OCR kapalıysa sessizce tarayıcı Tesseract.js'e düş
+          }
+
+          if (!serverOcrUsed) {
+            setProgress({
+              fileName: subLabel,
+              stage: 'yerel_ocr',
+              percent: 26,
+              message: 'Tarayıcı içi yerel Türkçe OCR çalışıyor (0 maliyet)...',
+            });
+            ocr1 = await runLocalOcr(pre.ocrDataUrl, (pct, statusText) => {
+              setProgress({
+                fileName: subLabel,
+                stage: 'yerel_ocr',
+                percent: Math.max(26, Math.min(72, 26 + Math.round(pct * 0.46))),
+                message: statusText,
+              });
+            });
+          }
+
+          draft = parseTurkishReceiptText(ocr1.text, ocr1.confidence, {
             forcedType,
             fileName: subImages.length > 1 ? `${file.name} #${sIdx + 1}` : file.name,
           });
 
-          // 2. Geçiş (Sıfır Maliyetli Kurtarma): 1. geçişte tutar okunamadıysa veya şüpheliyse
-          // soluk termal fişler (örn: Starbucks) için yumuşak gri tonlamayla 1 kez daha dene!
-          if (enhanceContrast && (draft.toplamTutar === 0 || draft.isSuspect || draft.ocrGuven < 65)) {
+          // 2. Geçiş (Sıfır Maliyetli Kurtarma): Yalnızca Tesseract kullanıldıysa ve tutar okunamadıysa/şüpheliyse
+          if (!serverOcrUsed && enhanceContrast && (draft.toplamTutar === 0 || draft.isSuspect || draft.ocrGuven < 65)) {
             setProgress({
               fileName: subLabel,
               stage: 'yerel_ocr',
