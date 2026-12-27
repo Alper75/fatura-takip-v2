@@ -188,7 +188,7 @@ export interface ParsedReceiptDraft extends Partial<OkcRecord> {
   vknValid: boolean;
 }
 
-const BANK_POS_RX = /K\.?\s*KART|KRED[İI]\s*KART|BANKA\s*KART|POS\s*T[O0]PLAM|VISA|MASTERCARD|TEMASSIZ|ORTAK\s*POS|YAPI\s*KRED[İI]|GARANT[İI]|AKBANK|[İI][ŞS]\s*BANK|Z[İI]RAAT|HALKBANK|VAKIFBANK|QNB|F[İI]NANSBANK|DEN[İI]ZBANK|\bTEB\b|ENPARA|WORLD|BONUS|MAXIMUM|AXESS|PARAF/;
+const BANK_POS_RX = /K\.?\s*KART|KRED[İI]\s*KART|BANKA\s*KART|KASA\s*KRED[İI]|QR\s*KART|TR\s*KAREKOD|KAREKOD|POS\s*T[O0]PLAM|VISA|MASTERCARD|TEMASSIZ|ORTAK\s*POS|YAPI\s*KRED[İI]|GARANT[İI]|AKBANK|[İI][ŞS]\s*BANK|Z[İI]RAAT|HALKBANK|VAKIFBANK|QNB|F[İI]NANSBANK|DEN[İI]ZBANK|\bTEB\b|ENPARA|WORLD|BONUS|MAXIMUM|AXESS|PARAF/;
 
 /**
  * Türkçe ÖKC Perakende Fişi ve Z Raporu yerel ayrıştırıcısı.
@@ -233,7 +233,9 @@ export function parseTurkishReceiptText(
   let zNo = '';
   let ekuNo = '';
 
-  const zMatch = rawText.match(/Z\s*[-]?\s*(?:NO|RAPOR\s*NO|SAYACI)\s*[:.#]?\s*([0-9A-Z-]{1,12})/i);
+  const zMatch =
+    rawText.match(/Z\s*[-]?\s*(?:NO|RAPOR\s*NO|SAYACI)\s*[:.#]?\s*([0-9A-Z-]{1,12})/i) ||
+    rawText.match(/(?:^|\n)\s*Z\s*[-–—]{1,3}\s*(\d{1,12})\b/i);
   if (zMatch) zNo = zMatch[1].trim();
 
   const ekuMatch = rawText.match(/EK[ÜU]\s*(?:NO)?\s*[:.#]?\s*([0-9A-Z-]{1,14})/i);
@@ -280,10 +282,34 @@ export function parseTurkishReceiptText(
   const detectedRates = new Set<0 | 1 | 10 | 20>();
   const bottomCandidates: number[] = [];
 
+  let krediBankaTutar = 0;
+  let qrKartTutar = 0;
+  let skipNextCancelledAmount = false;
+  let zPercentKdv1 = 0;
+  let zPercentKdv10 = 0;
+  let zPercentKdv20 = 0;
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const u = line.toLocaleUpperCase('tr-TR');
     const lineAmount = extractAmountFromLine(line);
+    const nextLineAmt = i + 1 < lines.length ? extractAmountFromLine(lines[i + 1]) : 0;
+
+    // Kümülatif satırları (KÜMSAT, KÜMKDV, KÜMÜLATİF) kesinlikle atla!
+    if (/K[ÜU]M\s*SAT|K[ÜU]M\s*KDV|K[ÜU]M[ÜU]LAT[İI]F/.test(u)) {
+      continue;
+    }
+
+    // İptal edilen satış fişi satırı ve hemen altındaki tutar satırını atla!
+    if (/[İI]PTAL\s*ED[İI]LEN|[İI]PTAL\s*F[İI][ŞS]/.test(u)) {
+      if (lineAmount === 0) skipNextCancelledAmount = true;
+      continue;
+    }
+    if (skipNextCancelledAmount) {
+      skipNextCancelledAmount = false;
+      if (lineAmount > 0 && !/[A-ZÇĞİÖŞÜ]{3}/.test(u)) continue;
+    }
+
     const isNegativeDiscount = /\*-\s*\d|-\s*\d+[.,]\d{2}|[İI]ND[İI]R[İI]M|ISKONTO|KAZANCINIZ/.test(u);
 
     // İndirim satırı (örn: "RI TECH ÜÇLÜ ANH TOP%20 *-89,99") -> kendi KDV oranının brütünden düş!
@@ -306,6 +332,18 @@ export function parseTurkishReceiptText(
       continue;
     }
 
+    // Z Raporu "%01 KDV *129,74", "%10 KDV ...", "%20 KDV ..." satırlarını KDV olarak ayır (satış brütüne ekleme!)
+    if (belgeTipi === 'z_raporu' && /KD[VUY]/.test(u) && /%/.test(u)) {
+      const zKdvRate = extractKdvRateFromLine(u, lineAmount > 0);
+      if (zKdvRate !== null && lineAmount > 0) {
+        detectedRates.add(zKdvRate);
+        if (zKdvRate === 1) zPercentKdv1 = Math.max(zPercentKdv1, lineAmount);
+        else if (zKdvRate === 10) zPercentKdv10 = Math.max(zPercentKdv10, lineAmount);
+        else if (zKdvRate === 20) zPercentKdv20 = Math.max(zPercentKdv20, lineAmount);
+      }
+      continue;
+    }
+
     // Toplam KDV (TOPKDV, T0PKDV, TOPKOV, T.KDV, KDV TOPLAM, KDV *584,77)
     const isTopKdv =
       /T[O0]P\.?\s*KD[VUY]|T[O0]PK[O0]V|T[O0]PLAM\s*KDV|KDV\s*T[O0]PLAM|G[ÜU]NL[ÜU]K\s*KDV|KDV\s*TUTAR|^KDV\s*[:*]/i.test(u) &&
@@ -315,29 +353,36 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Genel Toplam / Günlük Toplam (TOPLAM, T0PLAM, YOPLAM, TA LAM)
+    // Genel Toplam / Günlük Toplam (TOPLAM, TOPSAT, NET SATIŞ, BRÜT SATIŞ, KASA ... TOP)
     if (
-      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)[TY][O0]PLAM|T[O0]PLAM\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM/.test(u) &&
-      !/ARA\s*T[O0]PLAM|KDV|K[ÜU]M[ÜU]LAT[İI]F|BELGE|ADET/.test(u)
+      /(?:^|GENEL\s*|G[ÜU]NL[ÜU]K\s*)[TY][O0]PLAM|T[O0]P\.?\s*SAT|T[O0]PLAM\s*SATI[ŞS]|NET\s*SATI[ŞS]|BR[ÜU]T\s*SATI[ŞS]|[ÖO]DENECEK|TA\s*LAM|^TOP\s+[*xX]?\d/.test(u) &&
+      !/ARA\s*T[O0]PLAM|KDV|K[ÜU]M|BELGE|ADET|[İI]PTAL/.test(u)
     ) {
-      if (lineAmount > 0) toplamTutar = lineAmount;
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      if (val > 0) toplamTutar = val;
       continue;
     }
 
-    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ KARTI vb.)
+    // QR Kart / TR Karekod (ayrı topla, sonra Kredi Kartı POS ile birleştir)
+    if (/QR\s*KART|TR\s*KAREKOD|KAREKOD/.test(u)) {
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      if (val > 0) qrKartTutar = Math.max(qrKartTutar, val);
+      continue;
+    }
+
+    // Kredi Kartı / Banka POS (Yapı Kredi, Garanti, Akbank, KREDİ KARTI, KASA KREDİ vb.)
     if (BANK_POS_RX.test(u)) {
-      if (lineAmount > 0) {
-        krediKartiTutar = Math.max(krediKartiTutar, lineAmount);
-      } else if (i + 1 < lines.length) {
-        const nextAmt = extractAmountFromLine(lines[i + 1]);
-        if (nextAmt > 0) krediKartiTutar = Math.max(krediKartiTutar, nextAmt);
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      if (val > 0) {
+        krediBankaTutar = Math.max(krediBankaTutar, val);
       }
       continue;
     }
 
     // Yemek Kartı
     if (/MULTINET|SODEXO|TICKET|METROPOL|SETCARD|YEMEK\s*KART|EDENRED|PLUXEE/.test(u)) {
-      if (lineAmount > 0) yemekKartiTutar = round2(yemekKartiTutar + lineAmount);
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      if (val > 0) yemekKartiTutar = round2(yemekKartiTutar + val);
       continue;
     }
 
@@ -347,9 +392,10 @@ export function parseTurkishReceiptText(
       continue;
     }
 
-    // Nakit
-    if (/NAK[İI]T|PE[ŞS][İI]N/.test(u)) {
-      if (lineAmount > 0) nakitTutar = Math.max(nakitTutar, lineAmount);
+    // Nakit (NAKIT TAHSILAT / ** KASA NAKIT ** -> tutar bir alt satırda olabilir!)
+    if (/NAK[İI]T|PE[ŞS][İI]N/.test(u) && !/KASA\s*\(NAK/.test(u)) {
+      const val = lineAmount > 0 ? lineAmount : nextLineAmt;
+      if (val > 0) nakitTutar = Math.max(nakitTutar, val);
       continue;
     }
 
@@ -387,6 +433,15 @@ export function parseTurkishReceiptText(
         else if (rate === 20) brut20 = round2(brut20 + grossVal);
       }
     }
+  }
+
+  // Banka Kredi Kartı + QR Kart / TR Karekod toplamı
+  krediKartiTutar = round2(krediBankaTutar + qrKartTutar);
+
+  // Z raporunda "%01 KDV" gibi açık KDV satırları okunduysa ve toplam KDV boşsa topla
+  const zPercentKdvSum = round2(zPercentKdv1 + zPercentKdv10 + zPercentKdv20);
+  if (kdvTutari <= 0 && zPercentKdvSum > 0) {
+    kdvTutari = zPercentKdvSum;
   }
 
   // KDV dahil oran kovalarından (brut0 / brut1 / brut10 / brut20) 1.01, 1.10, 1.20'ye bölerek Matrah & KDV hesapla
@@ -510,13 +565,28 @@ export function parseTurkishReceiptText(
   }
 
   // ÖKC ürün satırlarından (1.01 / 1.10 / 1.20) hesaplanan kovalar TOPLAM ile uyumluysa
-  // doğrudan onları esas al (çoklu oranlı fişlerde TOPKDV bozuk okunsa bile kuruşu kuruşuna doğru verir!)
+  // doğrudan onları esas al (Z raporunda basılı TOPKDV tek oranla tutarlıysa kuruşu kuruşuna basılı değeri koru!)
   let multiKdvSum = round2(kdv1Tutar + kdv10Tutar + kdv20Tutar);
   if (toplamTutar > 0 && bucketGrossSum > 0) {
     const diff = Math.abs(bucketGrossSum - toplamTutar);
     if (diff <= Math.max(1.0, toplamTutar * 0.03)) {
-      // Kova toplamı fiş toplamıyla uyumlu: oran bazlı 1.01 / 1.10 / 1.20 hesaplamasını kullan!
-      if (multiKdvSum > 0 && multiKdvSum <= round2(toplamTutar * 0.18 + 0.5)) {
+      const keepPrintedZTopKdv =
+        belgeTipi === 'z_raporu' &&
+        kdvTutari > 0 &&
+        multiKdvSum > 0 &&
+        Math.abs(kdvTutari - multiKdvSum) <= Math.max(0.5, kdvTutari * 0.02);
+      if (keepPrintedZTopKdv) {
+        if (kdv1Tutar > 0 && kdv10Tutar === 0 && kdv20Tutar === 0) {
+          kdv1Tutar = kdvTutari;
+          kdv1Matrah = round2(Math.max(0, toplamTutar - kdvTutari));
+        } else if (kdv10Tutar > 0 && kdv1Tutar === 0 && kdv20Tutar === 0) {
+          kdv10Tutar = kdvTutari;
+          kdv10Matrah = round2(Math.max(0, toplamTutar - kdvTutari));
+        } else if (kdv20Tutar > 0 && kdv1Tutar === 0 && kdv10Tutar === 0) {
+          kdv20Tutar = kdvTutari;
+          kdv20Matrah = round2(Math.max(0, toplamTutar - kdvTutari));
+        }
+      } else if (multiKdvSum > 0 && multiKdvSum <= round2(toplamTutar * 0.18 + 0.5)) {
         kdvTutari = multiKdvSum;
       }
     } else if (diff > Math.max(2, toplamTutar * 0.08)) {
