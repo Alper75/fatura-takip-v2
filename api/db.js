@@ -149,7 +149,7 @@ function createResilientClient(dbUrl, token) {
 
 export const client = url ? createResilientClient(url, authToken) : null;
 
-export const SCHEMA_VERSION = '2026_12_16_v1';
+export const SCHEMA_VERSION = '2026_12_31_demirbas_v1';
 
 export async function initDb(options = { force: false }) {
   if (!client) {
@@ -1356,9 +1356,153 @@ export async function initDb(options = { force: false }) {
       );
     `);
 
+    // 6. Demirbaş ve Amortisman Yönetimi Modülü Tabloları (mevcut tablolara dokunmadan eklenir)
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbas_gruplari (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        kod TEXT NOT NULL,
+        ad TEXT NOT NULL,
+        faydali_omur INTEGER NOT NULL DEFAULT 5,
+        amortisman_orani REAL NOT NULL DEFAULT 20,
+        yontem TEXT NOT NULL DEFAULT 'normal',
+        yururluk_tarihi TEXT,
+        kaynak_mevzuat TEXT,
+        aktif_hesap_kodu TEXT DEFAULT '255',
+        gider_hesap_kodu TEXT DEFAULT '770.05',
+        birikmis_hesap_kodu TEXT DEFAULT '257.01',
+        satis_kar_hesap_kodu TEXT DEFAULT '679',
+        satis_zarar_hesap_kodu TEXT DEFAULT '689',
+        kist_varsayilan INTEGER DEFAULT 0,
+        binek_otomobil INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(company_id, kod)
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbaslar (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        demirbas_kodu TEXT NOT NULL,
+        demirbas_adi TEXT NOT NULL,
+        grup_id TEXT,
+        grup_adi TEXT,
+        alis_tarihi TEXT NOT NULL,
+        aktife_giris_tarihi TEXT NOT NULL,
+        fatura_id TEXT,
+        fatura_no TEXT,
+        fatura_kalem_ref TEXT,
+        satici_adi TEXT,
+        satici_vkn TEXT,
+        alis_bedeli REAL NOT NULL DEFAULT 0,
+        kdv_tutari REAL NOT NULL DEFAULT 0,
+        amortismana_tabi_deger REAL NOT NULL DEFAULT 0,
+        amortisman_yontemi TEXT NOT NULL DEFAULT 'normal',
+        faydali_omur INTEGER NOT NULL DEFAULT 5,
+        amortisman_orani REAL NOT NULL DEFAULT 20,
+        kist_uygulansin INTEGER DEFAULT 0,
+        binek_otomobil INTEGER DEFAULT 0,
+        binek_maliyet_siniri REAL,
+        onceki_birikmis_amortisman REAL NOT NULL DEFAULT 0,
+        onceki_detay_var INTEGER DEFAULT 0,
+        son_amortisman_donemi TEXT,
+        durum TEXT NOT NULL DEFAULT 'aktif',
+        satis_tarihi TEXT,
+        satis_bedeli REAL,
+        satis_kar_zarar REAL,
+        kaynak_tipi TEXT NOT NULL DEFAULT 'manuel',
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(company_id, demirbas_kodu)
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbas_fatura_baglantilari (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        fatura_id TEXT NOT NULL,
+        kalem_index INTEGER NOT NULL,
+        kalem_aciklama TEXT,
+        kalem_tutar REAL DEFAULT 0,
+        demirbas_id TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(company_id, fatura_id, kalem_index)
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbas_amortisman_kayitlari (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        demirbas_id TEXT NOT NULL,
+        donem_yil INTEGER NOT NULL,
+        donem_ay INTEGER,
+        kaynak TEXT NOT NULL DEFAULT 'sistem_hesap',
+        raporlama_tipi TEXT NOT NULL DEFAULT 'vergi',
+        yontem TEXT NOT NULL DEFAULT 'normal',
+        matrah REAL NOT NULL DEFAULT 0,
+        oran REAL NOT NULL DEFAULT 0,
+        tutar REAL NOT NULL DEFAULT 0,
+        onceki_birikmis REAL NOT NULL DEFAULT 0,
+        yeni_birikmis REAL NOT NULL DEFAULT 0,
+        kalan_net_deger REAL NOT NULL DEFAULT 0,
+        kkeg_tutari REAL NOT NULL DEFAULT 0,
+        fis_id TEXT,
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbas_muhasebe_fisleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        fis_no TEXT,
+        fis_tarihi TEXT NOT NULL,
+        donem_yil INTEGER NOT NULL,
+        donem_ay INTEGER,
+        fis_tipi TEXT NOT NULL DEFAULT 'amortisman',
+        toplam_borc REAL NOT NULL DEFAULT 0,
+        toplam_alacak REAL NOT NULL DEFAULT 0,
+        durum TEXT NOT NULL DEFAULT 'taslak',
+        satirlar_json TEXT NOT NULL DEFAULT '[]',
+        aciklama TEXT,
+        created_by TEXT,
+        onay_tarihi TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await client.execute(`
+      CREATE TABLE IF NOT EXISTS demirbas_islemleri (
+        id TEXT PRIMARY KEY,
+        company_id INTEGER NOT NULL,
+        demirbas_id TEXT NOT NULL,
+        islem_tipi TEXT NOT NULL,
+        tarih TEXT NOT NULL,
+        birikmis_amortisman REAL DEFAULT 0,
+        net_defter_degeri REAL DEFAULT 0,
+        satis_bedeli REAL DEFAULT 0,
+        kar_zarar REAL DEFAULT 0,
+        fis_id TEXT,
+        aciklama TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     // Tüm modüller için performans indeksleri
     try {
       await client.batch([
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_company_durum ON demirbaslar(company_id, durum)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_company_fatura ON demirbaslar(company_id, fatura_id)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_fatura_bag ON demirbas_fatura_baglantilari(company_id, fatura_id)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_amort_asset ON demirbas_amortisman_kayitlari(company_id, demirbas_id, donem_yil)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_amort_donem ON demirbas_amortisman_kayitlari(company_id, donem_yil, donem_ay, raporlama_tipi)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_fis_donem ON demirbas_muhasebe_fisleri(company_id, donem_yil, donem_ay, fis_tipi, durum)",
+        "CREATE INDEX IF NOT EXISTS idx_demirbas_islem_asset ON demirbas_islemleri(company_id, demirbas_id)",
         "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_cikis ON stok_lot_tahsisleri(company_id, cikis_hareket_id, iptal)",
         "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_giris ON stok_lot_tahsisleri(company_id, giris_hareket_id, iptal)",
         "CREATE INDEX IF NOT EXISTS idx_lot_tahsis_urun_depo ON stok_lot_tahsisleri(company_id, urun_id, depo_id, iptal)",

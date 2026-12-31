@@ -637,6 +637,7 @@ export type ViewType =
   | 'personel-masraflarim'
   | 'kisisel-puantaj'
   | 'stok-yonetimi'
+  | 'demirbas-yonetimi'
   | 'super-admin'
   | 'luca-ayarlari'
   | 'entegrasyon-ayarlari'

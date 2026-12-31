@@ -162,6 +162,14 @@ export function Sidebar({ onItemClick }: SidebarProps) {
           permission: 'muhasebeLuca'
         },
         {
+          id: 'demirbas-yonetimi',
+          label: 'Demirbaş & Amortisman',
+          icon: Building2,
+          onClick: () => setCurrentView('demirbas-yonetimi'),
+          view: 'demirbas-yonetimi',
+          permission: 'alisFaturalari'
+        },
+        {
           id: 'teklif-liste',
           label: 'Teklif Yönetimi',
           icon: FileSignature,

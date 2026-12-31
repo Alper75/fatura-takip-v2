@@ -1782,6 +1782,19 @@ export async function updateAlisFatura(req, res) {
 
 export async function deleteAlisFatura(req, res) {
   try {
+    // Demirbaş bağlantısı varsa kullanıcı onayı olmadan silme (amortisman geçmişi korunur)
+    const linkedAssets = await client.execute({
+      sql: 'SELECT DISTINCT demirbas_id FROM demirbas_fatura_baglantilari WHERE fatura_id = ? AND company_id = ?',
+      args: [req.params.id, req.user.companyId]
+    });
+    if (linkedAssets.rows.length > 0 && req.query.confirmDemirbas !== 'true') {
+      return res.status(409).json({
+        success: false,
+        code: 'LINKED_DEMIRBAS',
+        message: `Bu faturaya bağlı ${linkedAssets.rows.length} demirbaş kaydı bulunuyor. Amortisman geçmişi silinmeyecektir; devam etmek için onaylayın.`
+      });
+    }
+
     const [rs, pRs] = await Promise.all([
       client.execute({ sql: 'SELECT pdf_dosya, odeme_dekontu FROM alis_faturalari WHERE id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] }),
       client.execute({ sql: 'SELECT tutar, banka_id FROM fatura_tahsilatlar WHERE fatura_id = ? AND company_id = ?', args: [req.params.id, req.user.companyId] })

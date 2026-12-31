@@ -49,6 +49,7 @@ const OkcZModulePage = lazyWithRetry(() => import('./modules/okc/pages/OkcZModul
 const FaturasizIslemler = lazyWithRetry(() => import('./sections/FaturasizIslemler').then(m => ({ default: m.FaturasizIslemler })));
 const KullaniciYetkiYonetimi = lazyWithRetry(() => import('./sections/KullaniciYetkiYonetimi'));
 const DijitalVergiDairesi = lazyWithRetry(() => import('./sections/DijitalVergiDairesi').then(m => ({ default: m.DijitalVergiDairesi })));
+const DemirbasModulePage = lazyWithRetry(() => import('./modules/demirbas/pages/DemirbasModulePage').then(m => ({ default: m.DemirbasModulePage })));
 
 const PageLoader = () => (
   <div className="flex flex-col items-center justify-center min-h-[50vh] gap-2 text-slate-500">
@@ -145,6 +146,8 @@ function AppContent() {
             return <KisiselPuantaj />;
           case 'stok-yonetimi':
             return <StokPage />;
+          case 'demirbas-yonetimi':
+            return <DemirbasModulePage />;
           case 'super-admin':
             return <SuperAdminPanel />;
           case 'luca-ayarlari':

@@ -610,6 +610,20 @@ export function AlisFaturaListesi() {
                             <CreditCard className="w-4 h-4" />
                           </Button>
 
+                          {/* Demirbaşa Aktar */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              sessionStorage.setItem('demirbas_pending_fatura_id', fatura.id);
+                              setCurrentView('demirbas-yonetimi');
+                            }}
+                            className="text-slate-400 hover:text-emerald-600 hover:bg-emerald-50"
+                            title="Demirbaş ve Amortisman Modülüne Aktar"
+                          >
+                            <Package className="w-4 h-4" />
+                          </Button>
+
                           {/* Düzenle Butonu */}
                           <Button
                             variant="ghost"
