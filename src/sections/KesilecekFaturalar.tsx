@@ -375,11 +375,11 @@ export function KesilecekFaturalar() {
   // Kalem listesi
   const [kalemler, setKalemler] = useState<FaturaKalemi[]>([newKalem()]);
 
-  // GİB States (Şirket bazlı izole kimlik bilgileri)
+  // GİB States (K-4: GİB şifresi localStorage'da düz metin saklanmaz; sadece bellekte tutulur)
   const [isGibModalOpen, setIsGibModalOpen] = useState(false);
   const [gibCredentials, setGibCredentials] = useState(() => ({
     username: localStorage.getItem(gibUserKey) || '',
-    password: localStorage.getItem(gibPassKey) || ''
+    password: ''
   }));
   const [selectedInvoiceForGib, setSelectedInvoiceForGib] = useState<KesilecekFatura | null>(null);
   const [isGibSending, setIsGibSending] = useState(false);
@@ -417,19 +417,20 @@ export function KesilecekFaturalar() {
     }
   };
 
-  // GİB Fetch States (Şirket bazlı izole kimlik bilgileri)
+  // GİB Fetch States (K-4: GİB şifresi localStorage'da düz metin saklanmaz)
   const [isGibFetchModalOpen, setIsGibFetchModalOpen] = useState(false);
   const [gibFetchCredentials, setGibFetchCredentials] = useState(() => ({
     username: localStorage.getItem(gibUserKey) || '',
-    password: localStorage.getItem(gibPassKey) || ''
+    password: ''
   }));
 
-  // Şirket değiştiğinde GİB şifrelerini sıfırla ve o şirketin kayıtlı bilgilerini yükle
+  // Şirket değiştiğinde GİB şifrelerini sıfırla ve o şirketin kayıtlı bilgilerini sunucudan yükle
   useEffect(() => {
     const localUser = localStorage.getItem(gibUserKey) || '';
-    const localPass = localStorage.getItem(gibPassKey) || '';
-    setGibCredentials({ username: localUser, password: localPass });
-    setGibFetchCredentials({ username: localUser, password: localPass });
+    // K-4: Eski sürümden kalma düz metin GİB şifresi varsa temizle
+    try { localStorage.removeItem(gibPassKey); } catch {}
+    setGibCredentials({ username: localUser, password: '' });
+    setGibFetchCredentials({ username: localUser, password: '' });
 
     let cancelled = false;
     apiFetch('/api/integrator/ayarlar')
@@ -439,11 +440,9 @@ export function KesilecekFaturalar() {
         const dbPass = res.settings.gib_password || '';
         if (dbUser || dbPass) {
           const finalUser = dbUser || localUser;
-          const finalPass = dbPass || localPass;
-          setGibCredentials({ username: finalUser, password: finalPass });
-          setGibFetchCredentials({ username: finalUser, password: finalPass });
+          setGibCredentials({ username: finalUser, password: dbPass });
+          setGibFetchCredentials({ username: finalUser, password: dbPass });
           if (finalUser) localStorage.setItem(gibUserKey, finalUser);
-          if (finalPass) localStorage.setItem(gibPassKey, finalPass);
         }
       })
       .catch(() => { });
@@ -453,16 +452,14 @@ export function KesilecekFaturalar() {
     };
   }, [gibCompanyKey, gibUserKey, gibPassKey, apiFetch]);
 
-  // Kullanıcı GİB bilgilerini düzenlediğinde aktif şirketin anahtarına kaydet
+  // Kullanıcı GİB kullanıcı adını düzenlediğinde aktif şirketin anahtarına kaydet (şifre localStorage'a yazılmaz)
   useEffect(() => {
     if (gibCredentials.username) localStorage.setItem(gibUserKey, gibCredentials.username);
-    if (gibCredentials.password) localStorage.setItem(gibPassKey, gibCredentials.password);
-  }, [gibCredentials.username, gibCredentials.password, gibUserKey, gibPassKey]);
+  }, [gibCredentials.username, gibUserKey]);
 
   useEffect(() => {
     if (gibFetchCredentials.username) localStorage.setItem(gibUserKey, gibFetchCredentials.username);
-    if (gibFetchCredentials.password) localStorage.setItem(gibPassKey, gibFetchCredentials.password);
-  }, [gibFetchCredentials.username, gibFetchCredentials.password, gibUserKey, gibPassKey]);
+  }, [gibFetchCredentials.username, gibUserKey]);
   const [gibDateRange, setGibDateRange] = useState({
     startDate: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     endDate: new Date().toISOString().split('T')[0]
@@ -2178,13 +2175,17 @@ export function KesilecekFaturalar() {
         const newFaturaNo = result.data?.invoiceNo || undefined;
         toast.success(result.message + (newUuid ? ` (UUID: ${newUuid})` : ''));
         setIsGibModalOpen(false);
-        updateKesilecekFatura(selectedInvoiceForGib.id, {
-          durum: 'kesildi',
-          gibUuid: newUuid,
-          faturaNo: newFaturaNo
-        });
-        // Otomatik olarak satışlara aktar (çözümlenmiş değerlerle)
-        transferToSales(resolvedSingleInvoice, newUuid, newFaturaNo);
+        // Y-5: Veritabanı güncellemelerini bekle ve hata durumunda kullanıcıyı uyar
+        try {
+          await updateKesilecekFatura(selectedInvoiceForGib.id, {
+            durum: 'kesildi',
+            gibUuid: newUuid,
+            faturaNo: newFaturaNo
+          });
+          await transferToSales(resolvedSingleInvoice, newUuid, newFaturaNo);
+        } catch (dbErr: any) {
+          toast.error(`GİB faturası oluşturuldu${newUuid ? ` (${newUuid})` : ''} ancak yerel kayıt güncellenemedi: ${dbErr?.message || 'Bilinmeyen hata'}`);
+        }
       } else {
         const errorMsg = result.message || 'Fatura GİB portalında oluşturulamadı.';
         if (errorMsg.includes('açık') || errorMsg.includes('Güvenli Çıkış') || errorMsg.includes('oturum') || errorMsg.includes('kilit')) {
@@ -2396,13 +2397,18 @@ export function KesilecekFaturalar() {
               successes++;
               const newUuid = result.data?.invoiceUUID || undefined;
               const newFaturaNo = result.data?.invoiceNo || undefined;
-              updateKesilecekFatura(inv.id, {
-                durum: 'kesildi',
-                gibUuid: newUuid,
-                faturaNo: newFaturaNo
-              });
-              // Otomatik olarak satış faturalarına da kaydet (sessiz mod)
-              await transferToSales(inv, newUuid, newFaturaNo, true);
+              // Y-5: Veritabanı güncellemelerini bekle ve hata durumunda logla/uyar
+              try {
+                await updateKesilecekFatura(inv.id, {
+                  durum: 'kesildi',
+                  gibUuid: newUuid,
+                  faturaNo: newFaturaNo
+                });
+                await transferToSales(inv, newUuid, newFaturaNo, true);
+              } catch (dbErr: any) {
+                console.error(`[GIB Bulk] ${inv.id} yerel DB güncellemesi başarısız (UUID: ${newUuid}):`, dbErr?.message);
+                toast.error(`Fatura GİB'de oluşturuldu (${newUuid || inv.id}) ama yerel kayıt güncellenemedi.`);
+              }
               break; // Başarılı, sonraki faturaya geç
             } else {
               lastErrorMessage = result.message || 'GİB Hatası';

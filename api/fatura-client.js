@@ -383,31 +383,24 @@ export class FaturaClient {
                     const targetVkn = cleanDigits(vknClean);
                     const targetName = String(aliciUnvan || `${aliciAdi} ${aliciSoyadi}`).toLowerCase().replace(/[^a-z0-9]/g, '');
 
-                    // 1. Öncelik: VKN + Tutar (1.05 TL kuruş toleransı)
-                    let matched = drafts.find(d => {
+                    // Y-1: Yanlış faturaya ETTN bağlanmaması için yalnızca kesin ve TEKİL eşleşme kabul edilir
+                    const vknMatches = drafts.filter(d => {
                         const dVkn = cleanDigits(d.aliciVknTckn || d.vknTckn || d.aliciVergiNo || d.aliciTcKimlikNo);
                         const dAmt = parseMoney(d.odenecek || d.belgeToplamTutar || d.belgeTutari || d.toplamTutar);
-                        return dVkn && targetVkn && dVkn === targetVkn && Math.abs(dAmt - targetAmt) < 1.05;
+                        return dVkn && targetVkn && dVkn === targetVkn && Math.abs(dAmt - targetAmt) < 0.02;
                     });
+                    let matched = vknMatches.length === 1 ? vknMatches[0] : null;
 
-                    // 2. Öncelik: İsim + Tutar (VKN 11111111111 veya şahıslar için)
-                    if (!matched && targetName) {
-                        matched = drafts.find(d => {
+                    // 2. Öncelik: İsim + Tam Tutar (VKN 11111111111 veya şahıslar için) — yine tekil eşleşme şartı
+                    if (!matched && vknMatches.length === 0 && targetName) {
+                        const nameMatches = drafts.filter(d => {
                             const dName = String(d.aliciUnvanAdSoyad || d.aliciUnvan || d.unvan || '').toLowerCase().replace(/[^a-z0-9]/g, '');
                             const dAmt = parseMoney(d.odenecek || d.belgeToplamTutar || d.belgeTutari || d.toplamTutar);
-                            const nameMatches = dName && (dName.includes(targetName) || targetName.includes(dName));
-                            return nameMatches && Math.abs(dAmt - targetAmt) < 1.05;
+                            const okName = dName && (dName.includes(targetName) || targetName.includes(dName));
+                            return okName && Math.abs(dAmt - targetAmt) < 0.02;
                         });
-                    }
-
-                    // 3. Öncelik: VKN eşleşmesi (ve henüz numarası olmayan / taslak olan en yeni kayıt)
-                    if (!matched && targetVkn && targetVkn !== '11111111111') {
-                        const sameVkn = drafts.filter(d => {
-                            const dVkn = cleanDigits(d.aliciVknTckn || d.vknTckn || d.aliciVergiNo || d.aliciTcKimlikNo);
-                            return dVkn === targetVkn && (!d.belgeNumarasi || d.belgeNumarasi === 'Taslak' || d.onayDurumu !== 'Onaylandı');
-                        });
-                        if (sameVkn.length > 0) {
-                            matched = sameVkn[sameVkn.length - 1];
+                        if (nameMatches.length === 1) {
+                            matched = nameMatches[0];
                         }
                     }
 

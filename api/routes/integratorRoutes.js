@@ -18,10 +18,10 @@ router.get('/api/elogo/gelen-faturalar', authMiddleware, entegratorPerm, elogoCt
 router.get('/api/elogo/giden-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getElogoGidenFaturalar);
 router.get('/api/uyumsoft/giden-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftGidenFaturalar);
 router.get('/api/uyumsoft/giden-esmm', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftGidenEsmm);
-router.get('/api/elogo/fatura-pdf/:uuid', elogoCtrl.getElogoFaturaPdf);
-router.get('/api/uyumsoft/esmm-pdf/:uuid', elogoCtrl.getUyumsoftEsmmPdf);
+router.get('/api/elogo/fatura-pdf/:uuid', authMiddleware, entegratorPerm, elogoCtrl.getElogoFaturaPdf);
+router.get('/api/uyumsoft/esmm-pdf/:uuid', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftEsmmPdf);
 router.get('/api/uyumsoft/gelen-faturalar', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftGelenFaturalar);
-router.get('/api/uyumsoft/fatura-pdf/:uuid', elogoCtrl.getUyumsoftFaturaPdf);
+router.get('/api/uyumsoft/fatura-pdf/:uuid', authMiddleware, entegratorPerm, elogoCtrl.getUyumsoftFaturaPdf);
 router.post('/api/gib/create-draft', authMiddleware, entegratorPerm, gibCtrl.gibCreateDraft);
 router.post('/api/gib/recipient-info', authMiddleware, entegratorPerm, gibCtrl.gibRecipientInfo);
 router.post('/api/gib/invoices', authMiddleware, entegratorPerm, gibCtrl.gibGetInvoices);

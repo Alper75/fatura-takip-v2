@@ -32,7 +32,7 @@ class GibSessionManager {
         const data = JSON.parse(raw);
         const now = Date.now();
         for (const [key, item] of Object.entries(data)) {
-          // 15 dakikadan yeni token'ları geri yükle
+          // 15 dakikadan yeni token'ları geri yükle (pwdHash diskten asla okunmaz - K-3)
           if (item && item.token && (now - (item.createdAt || 0) < 15 * 60 * 1000)) {
             this.sessions.set(key, {
               token: item.token,
@@ -40,7 +40,8 @@ class GibSessionManager {
               lastUsed: item.lastUsed || now,
               env: item.env || 'PROD',
               username: item.username || '',
-              pwdHash: item.pwdHash || null,
+              companyId: item.companyId ?? null,
+              pwdHash: null,
               timer: null
             });
           }
@@ -55,26 +56,28 @@ class GibSessionManager {
     try {
       const serializable = {};
       for (const [key, item] of this.sessions.entries()) {
+        // K-3: Şifre özeti (pwdHash) asla diske yazılmaz; sadece bellekte tutulur.
         serializable[key] = {
           token: item.token,
           createdAt: item.createdAt,
           lastUsed: item.lastUsed,
           env: item.env,
           username: item.username,
-          pwdHash: item.pwdHash || null
+          companyId: item.companyId ?? null
         };
       }
-      fs.writeFileSync(CACHE_FILE, JSON.stringify(serializable, null, 2), 'utf8');
+      fs.writeFileSync(CACHE_FILE, JSON.stringify(serializable, null, 2), { encoding: 'utf8', mode: 0o600 });
     } catch (e) {
       console.warn('[GibSessionManager] Cache yazma hatası:', e.message);
     }
   }
 
-  getKey(env, username) {
-    return `${env || 'PROD'}:${String(username || '').trim()}`;
+  getKey(env, username, companyId = null) {
+    const scope = companyId !== null && companyId !== undefined && companyId !== '' ? `c${companyId}:` : '';
+    return `${env || 'PROD'}:${scope}${String(username || '').trim()}`;
   }
 
-  scheduleAutoLogout(client, key, username, token, env = 'PROD') {
+  scheduleAutoLogout(client, key, username, token, env = 'PROD', companyId = null) {
     const existing = this.sessions.get(key);
     if (existing?.timer) {
       clearTimeout(existing.timer);
@@ -83,7 +86,7 @@ class GibSessionManager {
     const timer = setTimeout(async () => {
       console.log(`[GibSessionManager] ${username} için ${this.inactivityTtlMs / 1000}s hareketsizlik doldu, güvenli çıkış yapılıyor...`);
       try {
-        await this.forceLogout(client, username, env);
+        await this.forceLogout(client, username, env, null, companyId);
       } catch (err) {
         console.warn(`[GibSessionManager] Otomatik çıkış hatası (${username}):`, err.message);
       }
@@ -101,9 +104,9 @@ class GibSessionManager {
    * Eğer oturum kilitli uyarısı alınırsa hafızadaki/diskteki eski token ile
    * çıkış yapıp tekrar login olmayı dener.
    */
-  async getSessionToken(client, username, password, env = 'PROD') {
+  async getSessionToken(client, username, password, env = 'PROD', companyId = null) {
     const cleanUser = String(username || '').trim();
-    const key = this.getKey(env, cleanUser);
+    const key = this.getKey(env, cleanUser, companyId);
     const existing = this.sessions.get(key);
     const now = Date.now();
 
@@ -117,7 +120,7 @@ class GibSessionManager {
       (now - existing.createdAt < 10 * 60 * 1000)
     ) {
       existing.lastUsed = now;
-      this.scheduleAutoLogout(client, key, cleanUser, existing.token, env);
+      this.scheduleAutoLogout(client, key, cleanUser, existing.token, env, companyId);
       this.saveToDisk();
       return existing.token;
     }
@@ -160,17 +163,18 @@ class GibSessionManager {
       }
     }
 
-    // 3. Token'ı kaydet ve zamanlayıcıyı başlat
+    // 3. Token'ı kaydet ve zamanlayıcıyı başlat (pwdHash sadece bellekte)
     this.sessions.set(key, {
       token,
       createdAt: now,
       lastUsed: now,
       env,
       username: cleanUser,
+      companyId: companyId ?? null,
       pwdHash: incomingPwdHash,
       timer: null
     });
-    this.scheduleAutoLogout(client, key, cleanUser, token, env);
+    this.scheduleAutoLogout(client, key, cleanUser, token, env, companyId);
     this.saveToDisk();
 
     return token;
@@ -178,10 +182,12 @@ class GibSessionManager {
 
   /**
    * Belirtilen kullanıcı için güvenli çıkış yapar ve token'ı temizler.
+   * companyId verildiğinde yalnızca o şirketin oturumu kapatılır (Y-6).
    */
-  async forceLogout(client, username, env = 'PROD', explicitToken = null) {
+  async forceLogout(client, username, env = 'PROD', explicitToken = null, companyId = null) {
     const cleanUser = String(username || '').trim();
-    const key = this.getKey(env, cleanUser);
+    const key = this.getKey(env, cleanUser, companyId);
+    const hasTenantScope = companyId !== null && companyId !== undefined && companyId !== '';
 
     // 1. Önce hafızadaki anahtardan ara
     let existing = this.sessions.get(key);
@@ -192,8 +198,8 @@ class GibSessionManager {
       existing = this.sessions.get(key);
     }
 
-    // 3. Hala bulunamazsa username eşleşen herhangi bir session ara
-    if (!existing && cleanUser) {
+    // 3. Hala bulunamazsa yalnızca aynı companyId (veya tenant scope yoksa username) eşleşen session ara
+    if (!existing && cleanUser && !hasTenantScope) {
       for (const [k, s] of this.sessions.entries()) {
         if (s.username === cleanUser || k.toLowerCase().endsWith(`:${cleanUser.toLowerCase()}`)) {
           existing = s;
@@ -221,9 +227,10 @@ class GibSessionManager {
       console.log(`[GibSessionManager] ${cleanUser || 'Kullanıcı'} için aktif oturum token'ı bulunamadı, oturum kayıtları temizleniyor.`);
     }
 
-    // Kullanıcıya ait tüm session kayıtlarını temizle
+    // Sadece ilgili tenant/anahtar kayıtlarını temizle (Y-6)
     for (const [k, s] of Array.from(this.sessions.entries())) {
-      if (k === key || s.username === cleanUser || k.toLowerCase().endsWith(`:${cleanUser.toLowerCase()}`)) {
+      const sameTenant = hasTenantScope ? String(s.companyId) === String(companyId) : true;
+      if (k === key || (!hasTenantScope && (s.username === cleanUser || k.toLowerCase().endsWith(`:${cleanUser.toLowerCase()}`))) || (hasTenantScope && sameTenant && s.username === cleanUser)) {
         if (s.timer) clearTimeout(s.timer);
         this.sessions.delete(k);
       }
@@ -239,9 +246,9 @@ class GibSessionManager {
     };
   }
 
-  invalidate(username, env = 'PROD') {
+  invalidate(username, env = 'PROD', companyId = null) {
     const cleanUser = String(username || '').trim();
-    const key = this.getKey(env, cleanUser);
+    const key = this.getKey(env, cleanUser, companyId);
     const existing = this.sessions.get(key);
     if (existing?.timer) {
       clearTimeout(existing.timer);
@@ -251,8 +258,8 @@ class GibSessionManager {
     console.log(`[GibSessionManager] ${cleanUser} için oturum token'ı geçersiz kılındı (invalidate).`);
   }
 
-  hasActiveSession(username, env = 'PROD') {
-    const key = this.getKey(env, username);
+  hasActiveSession(username, env = 'PROD', companyId = null) {
+    const key = this.getKey(env, username, companyId);
     const existing = this.sessions.get(key);
     if (!existing || !existing.token) return false;
     return (Date.now() - existing.createdAt < 12 * 60 * 1000);

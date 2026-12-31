@@ -111,13 +111,6 @@ export function LoginPage() {
                 )}
               </Button>
             </form>
-
-            <div className="mt-6 pt-4 border-t border-slate-100">
-              <p className="text-xs text-center text-slate-400">
-                Admin girişi için TC: <span className="font-medium text-slate-600">admin</span> / 
-                Şifre: <span className="font-medium text-slate-600">admin123</span>
-              </p>
-            </div>
           </CardContent>
         </Card>
 

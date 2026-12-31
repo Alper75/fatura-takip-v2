@@ -40,7 +40,7 @@ const ZERO_BAKIYE: CariBakiyeOzet = {
 };
 
 export function CariListe() {
-  const { cariler, cariHareketler, deleteCari, openCariDrawer, openCariEkstreDrawer } = useApp();
+  const { cariler, cariHareketler, deleteCari, openCariDrawer, openCariEkstreDrawer, fetchCariler } = useApp();
   const [cariToDelete, setCariToDelete] = useState<string | null>(null);
   const [isExcelDrawerOpen, setIsExcelDrawerOpen] = useState(false);
   const [filterValues, setFilterValues] = useState<FilterValues>({
@@ -111,7 +111,7 @@ export function CariListe() {
       const matchesType = filterValues.status === 'all' || cari.tip === filterValues.status;
 
       const matchesDate = (!filterValues.startDate || (cari.olusturmaTarihi && cari.olusturmaTarihi >= filterValues.startDate)) &&
-                          (!filterValues.endDate || (cari.olusturmaTarihi && cari.olusturmaTarihi <= filterValues.endDate));
+        (!filterValues.endDate || (cari.olusturmaTarihi && cari.olusturmaTarihi <= filterValues.endDate));
 
       const bakiye = bakiyeByCariId.get(cari.id)?.guncelBakiye || 0;
       const matchesMin = minVal === null || isNaN(minVal) || bakiye >= minVal;
@@ -154,8 +154,8 @@ export function CariListe() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               onClick={() => setIsExcelDrawerOpen(true)}
               className="border-emerald-600/30 text-emerald-700 hover:bg-emerald-50"
             >
@@ -289,7 +289,7 @@ export function CariListe() {
                           >
                             <Edit className="w-4 h-4" />
                           </Button>
-                          
+
                           <AlertDialog open={cariToDelete === cari.id} onOpenChange={(open) => !open && setCariToDelete(null)}>
                             <AlertDialogTrigger asChild>
                               <Button
@@ -330,10 +330,10 @@ export function CariListe() {
         </CardContent>
       </Card>
 
-      <CariExcelAktarDrawer 
-        isOpen={isExcelDrawerOpen} 
-        onClose={() => setIsExcelDrawerOpen(false)} 
-        onSuccess={() => fetchCariler()} 
+      <CariExcelAktarDrawer
+        isOpen={isExcelDrawerOpen}
+        onClose={() => setIsExcelDrawerOpen(false)}
+        onSuccess={() => fetchCariler()}
       />
     </div>
   );

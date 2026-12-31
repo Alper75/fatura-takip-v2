@@ -163,10 +163,11 @@ export async function gibCreateDraft(req, res) {
   if (!invoice)
     return res.status(400).json({ success: false, message: 'Fatura verisi eksik.' });
 
-  const vknStr = String(invoice.vknTckn || '').trim().replace(/\s/g, '');
-  if (!vknStr || vknStr === '0' || vknStr === 'undefined') {
-    return res.status(400).json({ success: false, message: 'VKN/TC Kimlik numarası zorunludur.' });
+  const vknStr = String(invoice.vknTckn || '').trim().replace(/\D/g, '');
+  if (!vknStr || (vknStr.length !== 10 && vknStr.length !== 11) || /^0+$/.test(vknStr)) {
+    return res.status(400).json({ success: false, message: 'Geçerli bir VKN (10 hane) veya TCKN (11 hane) zorunludur.' });
   }
+  const companyId = req.user?.company_id ?? null;
 
   const parseTevkifatOran = (raw) => {
     if (raw === undefined || raw === null || raw === '') return { multiplier: 0, percent: 0 };
@@ -338,7 +339,7 @@ export async function gibCreateDraft(req, res) {
     name: isCorporate ? '' : (invoice.ad || ''),
     surname: isCorporate ? '' : (invoice.soyad || ''),
     invoiceType: effectiveInvoiceType,
-    stopajTipi: invoice.stopajTipi || 'V0003',
+    stopajTipi: stopajAmount > 0 ? (invoice.stopajTipi || 'V0003') : '',
     hangiTip: "5000/30000",
     fullAddress: invoice.adres || 'Adres Bulunmuyor',
     district: invoice.ilce || '',
@@ -365,7 +366,7 @@ export async function gibCreateDraft(req, res) {
   // GİB anlık yoğunluklarına ve geçici düşmelerine karşı 2 kez otomatik deneme (Self-Healing Retry)
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD');
+      const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD', companyId);
       const createdInvoice = await client.createDraftInvoice(token, invoiceDetails);
       const invoiceUUID = createdInvoice.uuid || '';
 
@@ -404,7 +405,13 @@ export async function gibCreateDraft(req, res) {
       return res.json({
         success: true,
         message: msg,
-        data: { invoiceUUID, invoiceNo, signed: autoSign === true, signResult, debug: createdInvoice }
+        data: {
+          invoiceUUID,
+          invoiceNo,
+          signed: autoSign === true,
+          signResult,
+          ...(process.env.NODE_ENV !== 'production' ? { debug: createdInvoice } : {})
+        }
       });
     } catch (error) {
       lastError = error;
@@ -414,7 +421,7 @@ export async function gibCreateDraft(req, res) {
       // Token veya oturum sorunu varsa önbelleği temizle ki 2. denemede taze token alsın
       const isAuthError = errMsg.includes('token') || errMsg.includes('oturum') || errMsg.includes('yetki') || errMsg.includes('giriş');
       if (isAuthError) {
-        gibSessionManager.invalidate(credentials.username, isTest ? 'TEST' : 'PROD');
+        gibSessionManager.invalidate(credentials.username, isTest ? 'TEST' : 'PROD', companyId);
       }
 
       // Geçici GİB / ağ hatası ise 1.8 sn bekle ve tekrar dene
@@ -439,10 +446,11 @@ export async function gibRecipientInfo(req, res) {
   if (!vknTckn)
     return res.status(400).json({ success: false, message: 'VKN veya TCKN gereklidir.' });
 
+  const companyId = req.user?.company_id ?? null;
   const isTest = process.env.GIB_TEST_MODE === 'true';
   const client = createFaturaClient(isTest ? 'TEST' : 'PROD');
   try {
-    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD');
+    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD', companyId);
     const data = await client.getRecipientData(token, vknTckn);
     res.json({ success: true, data });
   } catch (error) {
@@ -487,7 +495,8 @@ export async function gibGetInvoices(req, res) {
 
     console.log(`[GIB Invoices Fetch] Sorgu başlatılıyor: ${gibStart} - ${gibEnd} (Kullanıcı: ${credentials.username})`);
 
-    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD');
+    const companyId = req.user?.company_id ?? null;
+    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD', companyId);
     const invoices = await client.getAllInvoicesByDateRange(token, { startDate: gibStart, endDate: gibEnd });
 
     console.log(`[GIB Invoices Fetch] Başarılı! GİB'den dönen fatura adedi: ${invoices?.length || 0}`);
@@ -509,28 +518,25 @@ export async function gibGetInvoices(req, res) {
       return parseFloat(clean) || 0;
     };
 
-    // Her faturanın temel tutar ve matrah/kdv bilgilerini odenecek bilgisinden öncelikli oluştur
+    // Her faturanın temel tutar bilgisini odenecek alanından al (Y-2: %20 KDV varsayımı kaldırıldı)
     if (Array.isArray(invoices)) {
       for (const inv of invoices) {
         const rawAmt = inv.odenecek ?? inv.odenecekTutar ?? inv.belgeTutari ?? inv.belgeToplamTutar ?? inv.toplamTutar ?? inv.tutar;
         const baseAmt = parseGibMoney(rawAmt);
         inv.tutar = baseAmt;
         inv.odenecekTutar = baseAmt;
-        if (baseAmt > 0) {
-          inv.matrah = +(baseAmt / 1.20).toFixed(2);
-          inv.kdvTutari = +(baseAmt - inv.matrah).toFixed(2);
-        } else {
-          inv.matrah = 0;
-          inv.kdvTutari = 0;
-        }
+        inv.matrah = 0;
+        inv.kdvTutari = 0;
       }
     }
 
     // Faturaların matrah, kdv ve toplam tutar detaylarını otomatik çözümle (varsa ayrıntılı XML/HTML'den üzerine yaz)
     if (Array.isArray(invoices) && invoices.length > 0 && req.body.includeDetails !== false) {
       console.log(`[GIB Invoices Fetch] Faturaların matrah, kdv ve toplam tutar bilgileri çözümleniyor (${invoices.length} adet)...`);
-      const chunkSize = 4;
+      // Y-4: GİB rate-limit riskini azaltmak için eşzamanlılık 2'ye düşürüldü ve kısa gecikme eklendi
+      const chunkSize = 2;
       for (let i = 0; i < invoices.length; i += chunkSize) {
+        if (i > 0) await new Promise(r => setTimeout(r, 200));
         const chunk = invoices.slice(i, i + chunkSize);
         await Promise.all(chunk.map(async (inv) => {
           try {
@@ -542,14 +548,10 @@ export async function gibGetInvoices(req, res) {
               }
               if (details.matrah !== undefined && details.matrah >= 0 && (details.matrah > 0 || details.kdvTutari === 0)) {
                 inv.matrah = details.matrah;
-              } else if (inv.tutar > 0 && !inv.matrah) {
-                inv.matrah = +(inv.tutar / 1.20).toFixed(2);
               }
               if (details.kdvTutari !== undefined && details.kdvTutari >= 0) {
                 inv.kdvTutari = details.kdvTutari;
                 if (details.kdvOrani !== undefined) inv.kdvOrani = details.kdvOrani;
-              } else if (inv.tutar > 0 && inv.kdvTutari === undefined) {
-                inv.kdvTutari = +(inv.tutar - (inv.matrah || 0)).toFixed(2);
               }
               if (details.tevkifatTutari) inv.tevkifatTutari = details.tevkifatTutari;
               if (details.stopajTutari) inv.stopajTutari = details.stopajTutari;
@@ -584,8 +586,10 @@ export async function gibDownloadPdf(req, res) {
   if (!uuid)
     return res.status(400).json({ success: false, message: 'Fatura UUID (ETTN) gereklidir.' });
 
-  // 1. Önce sunucu diskindeki önbelleğe bak (Saliseler içinde açılır)
-  const cachedHtml = getTextFileIfExists(`gib_${uuid}.html`, 'faturalar');
+  // O-4: Şirket bazlı izole disk önbelleği
+  const companyId = req.user?.company_id ?? null;
+  const cacheSubdir = companyId ? `faturalar/company_${companyId}` : 'faturalar';
+  const cachedHtml = getTextFileIfExists(`gib_${uuid}.html`, cacheSubdir);
   if (cachedHtml) {
     return res.json({ success: true, html: cachedHtml, cached: true });
   }
@@ -593,12 +597,12 @@ export async function gibDownloadPdf(req, res) {
   const isTest = process.env.GIB_TEST_MODE === 'true';
   const client = createFaturaClient(isTest ? 'TEST' : 'PROD');
   try {
-    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD');
+    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD', companyId);
     const html = await client.getInvoiceHTML(token, uuid, { signed: signed !== false });
     
-    // Sunucu diskine kaydet
+    // Sunucu diskine şirket klasörüne kaydet
     if (html) {
-      saveTextFile(html, `gib_${uuid}.html`, 'faturalar');
+      saveTextFile(html, `gib_${uuid}.html`, cacheSubdir);
     }
 
     return res.json({ success: true, html });
@@ -618,10 +622,11 @@ export async function gibInvoiceDetails(req, res) {
   if (!uuid)
     return res.status(400).json({ success: false, message: 'Fatura UUID (ETTN) gereklidir.' });
 
+  const companyId = req.user?.company_id ?? null;
   const isTest = process.env.GIB_TEST_MODE === 'true';
   const client = createFaturaClient(isTest ? 'TEST' : 'PROD');
   try {
-    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD');
+    const token = await gibSessionManager.getSessionToken(client, credentials.username, credentials.password, isTest ? 'TEST' : 'PROD', companyId);
     const parsedData = await getGibInvoiceDetails(client, token, uuid, signed !== false);
     return res.json(parsedData);
   } catch (error) {
@@ -639,10 +644,11 @@ export async function gibForceLogout(req, res) {
   if (!userToLogout && !token) {
     return res.status(400).json({ success: false, message: 'GİB kullanıcı adı veya oturum anahtarı gereklidir.' });
   }
+  const companyId = req.user?.company_id ?? null;
   const isTest = process.env.GIB_TEST_MODE === 'true';
   const client = createFaturaClient(isTest ? 'TEST' : 'PROD');
   try {
-    const result = await gibSessionManager.forceLogout(client, userToLogout, isTest ? 'TEST' : 'PROD', token);
+    const result = await gibSessionManager.forceLogout(client, userToLogout, isTest ? 'TEST' : 'PROD', token, companyId);
     return res.json(result);
   } catch (error) {
     console.error('[GIB Force Logout] Hata:', error);
@@ -656,10 +662,11 @@ export async function gibLogout(req, res) {
   if (!userToLogout && !token) {
     return res.status(400).json({ success: false, message: 'GİB kullanıcı adı veya oturum anahtarı gereklidir.' });
   }
+  const companyId = req.user?.company_id ?? null;
   const isTest = process.env.GIB_TEST_MODE === 'true';
   const client = createFaturaClient(isTest ? 'TEST' : 'PROD');
   try {
-    const result = await gibSessionManager.forceLogout(client, userToLogout, isTest ? 'TEST' : 'PROD', token);
+    const result = await gibSessionManager.forceLogout(client, userToLogout, isTest ? 'TEST' : 'PROD', token, companyId);
     return res.json(result);
   } catch (error) {
     console.error('[GIB Logout] Hata:', error);
@@ -672,8 +679,9 @@ export async function gibSessionStatus(req, res) {
   if (!username) {
     return res.json({ active: false });
   }
+  const companyId = req.user?.company_id ?? null;
   const isTest = process.env.GIB_TEST_MODE === 'true';
-  const active = gibSessionManager.hasActiveSession(username, isTest ? 'TEST' : 'PROD');
+  const active = gibSessionManager.hasActiveSession(username, isTest ? 'TEST' : 'PROD', companyId);
   return res.json({ active });
 }
 
@@ -694,7 +702,8 @@ export async function gibDijitalLogin(req, res) {
     }
 
     if (autoSolve) {
-      const apiKey = geminiApiKey || process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
+      // O-8: Gemini API anahtarı yalnızca sunucu ortam değişkeninden okunur
+      const apiKey = process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
       const result = await dijitalGibClient.autoLogin(userid, password, apiKey);
       return res.json(result);
     }
@@ -716,7 +725,8 @@ export async function gibDijitalTebligatlar(req, res) {
     let authToken = token;
 
     if (!authToken && userid && password) {
-      const apiKey = geminiApiKey || process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
+      // O-8: Gemini API anahtarı yalnızca sunucu ortam değişkeninden okunur
+      const apiKey = process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
       const loginRes = await dijitalGibClient.autoLogin(userid, password, apiKey);
       if (!loginRes.success) {
         return res.status(401).json(loginRes);

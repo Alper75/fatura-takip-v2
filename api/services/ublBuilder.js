@@ -31,10 +31,14 @@ const UNIT_CODE_MAP = {
   ay: 'MON'
 };
 
+const ALLOWED_UBL_UNIT_CODES = new Set([...Object.values(UNIT_CODE_MAP), 'SET', 'PR', 'PK', 'TON', 'CMT', 'MMT', 'KMT', 'MLT', 'GRM', 'DZN', 'EA', 'SEC', 'MIN', 'WEE', 'ANN']);
+
 function resolveUnitCode(raw) {
   if (!raw) return 'C62';
   const key = String(raw).trim().toLowerCase();
-  return UNIT_CODE_MAP[key] || (String(raw).trim().length <= 3 ? String(raw).trim().toUpperCase() : 'C62');
+  if (UNIT_CODE_MAP[key]) return UNIT_CODE_MAP[key];
+  const upper = String(raw).trim().toUpperCase();
+  return ALLOWED_UBL_UNIT_CODES.has(upper) ? upper : 'C62';
 }
 
 export function parseTevkifatRate(raw) {
@@ -67,7 +71,13 @@ export class UblBuilder {
     const ettn = customEttn || fatura.ettn || uuidv4();
     const rawDate = fatura.fatura_tarihi ? String(fatura.fatura_tarihi) : new Date().toISOString();
     const issueDate = rawDate.split('T')[0];
-    const issueTime = new Date().toISOString().split('T')[1].substring(0, 8); // HH:mm:ss
+    const issueTime = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Istanbul',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).format(new Date()); // Türkiye saati HH:mm:ss (D-1)
     const currency = String(fatura.para_birimi || 'TRY').toUpperCase();
     const exchangeRate = Number(fatura.doviz_kuru || 0);
     const profileId = String(fatura.fatura_senaryo || 'TICARIFATURA').toUpperCase();

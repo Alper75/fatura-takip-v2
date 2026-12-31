@@ -42,13 +42,12 @@ interface TebligatItem {
 export function DijitalVergiDairesi() {
   const [userid, setUserid] = useState(() => localStorage.getItem('gib_dvd_userid') || '');
   const [password, setPassword] = useState(() => {
-    const legacy = localStorage.getItem('gib_dvd_password');
-    if (legacy) {
-      sessionStorage.setItem('gib_dvd_password', legacy);
+    // Eski sürümden kalma düz metin GİB şifrelerini temizle; şifre sadece bellekte tutulur
+    try {
       localStorage.removeItem('gib_dvd_password');
-      return legacy;
-    }
-    return sessionStorage.getItem('gib_dvd_password') || '';
+      sessionStorage.removeItem('gib_dvd_password');
+    } catch {}
+    return '';
   });
   const [rememberCredentials, setRememberCredentials] = useState(true);
 
@@ -144,7 +143,7 @@ export function DijitalVergiDairesi() {
 
         if (rememberCredentials) {
           localStorage.setItem('gib_dvd_userid', userid);
-          sessionStorage.setItem('gib_dvd_password', password);
+          sessionStorage.removeItem('gib_dvd_password');
         } else {
           localStorage.removeItem('gib_dvd_userid');
           sessionStorage.removeItem('gib_dvd_password');
