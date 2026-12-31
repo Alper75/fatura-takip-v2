@@ -2,38 +2,12 @@ import fs from 'fs';
 import axios from 'axios';
 import { client } from '../db.js';
 import { evrenClient } from './evrenClient.js';
+import { getPrompt, normalizeCanonicalDocument } from '../prompts/aiPrompts.js';
 
 let isWorkerRunning = false;
 let workerTimer = null;
 
-const AI_INVOICE_PROMPT = `Sen bir Türkiye Mali Müşavir / Muhasebe Uzmanı yapay zeka asistanısın.
-Sana yüklenen fiş veya fatura belgesini (PDF veya görsel) oku ve SADECE geçerli JSON formatında yanıt ver.
-
-Kurallar:
-- Tarih formatı YYYY-MM-DD olmalıdır (örn: 2026-11-21).
-- Tüm tutarlar nokta (.) ondalıklı sayı (number) olmalıdır.
-- Çoklu KDV varsa (ör. %1, %10, %20) kdv1, kdv10, kdv20 alanlarına ayrı ayrı yaz, toplamlarını kdvTutari alanına yaz.
-- Telekom/Konaklama faturalarında ÖİV veya Konaklama Vergisi varsa oivTutari alanına yaz (yoksa 0).
-- KDV matrahını matrah alanına, genel toplamı toplamTutar alanına yaz.
-- Fişin ödeme şekline göre odemeSekli alanına 'NAKIT', 'KREDI_KARTI' veya 'CARI_HESAP' yaz.
-
-JSON Şeması:
-{
-  "faturaNo": "belge veya fiş no",
-  "faturaTarihi": "YYYY-MM-DD",
-  "cariAdi": "satıcı veya müşteri ünvanı",
-  "cariVkn": "10 veya 11 haneli VKN/TCKN",
-  "malHizmet": "kısa mal/hizmet açıklaması",
-  "matrah": 0,
-  "kdvOrani": 20,
-  "kdvTutari": 0,
-  "kdv1": 0,
-  "kdv10": 0,
-  "kdv20": 0,
-  "oivTutari": 0,
-  "toplamTutar": 0,
-  "odemeSekli": "CARI_HESAP"
-}`;
+const AI_INVOICE_PROMPT = getPrompt('evrakWorker');
 
 async function getCompanySettingsMap(companyId) {
   const rs = await client.execute({
