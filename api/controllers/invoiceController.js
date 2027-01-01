@@ -1346,7 +1346,6 @@ export async function deleteSatisFatura(req, res) {
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 }
-
 export async function getAlisFaturalari(req, res) {
   try {
     const [rs, stokRs] = await Promise.all([
@@ -1834,4 +1833,250 @@ export async function deleteAlisFatura(req, res) {
     await client.batch(batchStmts, 'write');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+}
+
+// ==================== TEK TIKLA FATURA İADE AKIŞI (STOK GERİ ALMA + CARİ DÜZELTME) ====================
+export async function createSatisIade(req, res) {
+  try {
+    const companyId = req.user.companyId;
+    const origId = req.params.id;
+    const { iadeTarihi, faturaNo, aciklama, kismiTutar } = req.body || {};
+    const r2 = (v) => Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100;
+
+    const origRs = await client.execute({
+      sql: 'SELECT * FROM satis_faturalari WHERE id = ? AND company_id = ?',
+      args: [origId, companyId]
+    });
+    if (origRs.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Satış faturası bulunamadı.' });
+    }
+    const orig = origRs.rows[0];
+    if ((orig.fatura_tipi || 'SATIS') === 'IADE') {
+      return res.status(400).json({ success: false, message: 'İade faturasına tekrar iade oluşturulamaz.' });
+    }
+
+    const origTotal = Number(orig.alinan_ucret) || 0;
+    const reqPartial = kismiTutar !== undefined && kismiTutar !== null && kismiTutar !== '' ? Number(kismiTutar) : null;
+    if (reqPartial !== null && (!Number.isFinite(reqPartial) || reqPartial <= 0 || reqPartial > origTotal + 0.01)) {
+      return res.status(400).json({ success: false, message: `Geçerli bir iade tutarı girin (0 - ${origTotal.toFixed(2)} TL).` });
+    }
+
+    const existingIade = await client.execute({
+      sql: "SELECT COALESCE(SUM(alinan_ucret), 0) AS toplam, COUNT(*) AS cnt FROM satis_faturalari WHERE company_id = ? AND iade_edilen_fatura_id = ? AND fatura_tipi = 'IADE'",
+      args: [companyId, origId]
+    });
+    const alreadyReturned = Number(existingIade.rows[0]?.toplam || 0);
+    const returnTotal = reqPartial !== null ? r2(reqPartial) : r2(origTotal);
+
+    if (alreadyReturned + returnTotal > origTotal + 0.02) {
+      return res.status(409).json({
+        success: false,
+        message: `Bu faturadan daha önce ${alreadyReturned.toFixed(2)} TL iade edilmiş; kalan en fazla ${Math.max(0, origTotal - alreadyReturned).toFixed(2)} TL iade edilebilir.`
+      });
+    }
+
+    const ratio = origTotal > 0 ? returnTotal / origTotal : 1;
+    const returnMatrah = r2((Number(orig.matrah) || 0) * ratio);
+    const returnKdv = r2((Number(orig.kdv_tutari) || 0) * ratio);
+    const returnTevkifat = r2((Number(orig.tevkifat_tutari) || 0) * ratio);
+    const returnStopaj = r2((Number(orig.stopaj_tutari) || 0) * ratio);
+    const newId = `SIADE-${uuidv4().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    const islemTarihi = iadeTarihi || nowIso.slice(0, 10);
+    const newFaturaNo = String(faturaNo || `IADE-${orig.fatura_no || origId.slice(0, 6)}`).trim();
+    const note = aciklama || `${orig.fatura_no || origId} nolu satış faturası iadesi`;
+
+    const stmts = [
+      {
+        sql: `INSERT INTO satis_faturalari (
+                id, fatura_no, tc_vkn, ad, soyad, adres, kdv_orani, alinan_ucret, matrah, kdv_tutari,
+                tevkifat_orani, tevkifat_tutari, stopaj_orani, stopaj_tutari, fatura_tarihi, odeme_durumu,
+                cari_id, aciklama, olusturma_tarihi, company_id, urun_id, depo_id, muhasebe_kodu,
+                fatura_tipi, para_birimi, doviz_kuru, doviz_tutari, iade_edilen_fatura_id, odenen_tutar, kalan_tutar
+              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+        args: [
+          newId, newFaturaNo, orig.tc_vkn, orig.ad, orig.soyad, orig.adres,
+          orig.kdv_orani, returnTotal, returnMatrah, returnKdv,
+          orig.tevkifat_orani, returnTevkifat, orig.stopaj_orani, returnStopaj,
+          islemTarihi, 'odenmedi', orig.cari_id, note, nowIso, companyId,
+          orig.urun_id, orig.depo_id, orig.muhasebe_kodu,
+          'IADE', orig.para_birimi || 'TRY', orig.doviz_kuru || 1,
+          orig.doviz_tutari ? r2(Number(orig.doviz_tutari) * ratio) : null,
+          origId, returnTotal
+        ]
+      }
+    ];
+
+    if (orig.cari_id) {
+      stmts.push({
+        sql: `INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id)
+              VALUES (?, ?, ?, 'satis_iade', ?, ?, ?, ?, ?)`,
+        args: [`ch_${newId}`, orig.cari_id, islemTarihi, returnTotal, note, newId, nowIso, companyId]
+      });
+    }
+
+    await client.batch(stmts, 'write');
+
+    // Stok geri alma (tam iade ve ürün/hareket bağlantısı varsa otomatik)
+    let stockReversed = false;
+    try {
+      const movRs = await client.execute({
+        sql: 'SELECT urun_id, depo_id, miktar, birim_fiyat FROM stok_hareketler WHERE company_id = ? AND bagli_fatura_id = ? AND iptal = 0',
+        args: [companyId, origId]
+      });
+      if (movRs.rows.length > 0 && ratio > 0) {
+        const iadeKalemler = movRs.rows.map(m => ({
+          urunId: m.urun_id,
+          depoId: m.depo_id,
+          miktar: r2(Number(m.miktar) * ratio),
+          birimFiyat: Number(m.birim_fiyat) || 0
+        }));
+        await stockSyncService.syncInvoiceStockMovements({
+          companyId,
+          faturaId: newId,
+          faturaNo: newFaturaNo,
+          faturaTarihi: islemTarihi,
+          tip: 'SATIS',
+          isIade: true,
+          kalemler: iadeKalemler
+        });
+        stockReversed = true;
+      }
+    } catch (stokErr) {
+      console.warn('[SatisIade] Stok geri alma uyarısı:', stokErr.message);
+    }
+
+    res.json({
+      success: true,
+      id: newId,
+      faturaNo: newFaturaNo,
+      tutar: returnTotal,
+      stockReversed,
+      message: `Satış iade faturası oluşturuldu (${newFaturaNo})${stockReversed ? ' ve stok geri alındı.' : '.'}`
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+}
+
+export async function createAlisIade(req, res) {
+  try {
+    const companyId = req.user.companyId;
+    const origId = req.params.id;
+    const { iadeTarihi, faturaNo, aciklama, kismiTutar } = req.body || {};
+    const r2 = (v) => Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100;
+
+    const origRs = await client.execute({
+      sql: 'SELECT * FROM alis_faturalari WHERE id = ? AND company_id = ?',
+      args: [origId, companyId]
+    });
+    if (origRs.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Alış faturası bulunamadı.' });
+    }
+    const orig = origRs.rows[0];
+    if ((orig.fatura_tipi || 'SATIS') === 'IADE') {
+      return res.status(400).json({ success: false, message: 'İade faturasına tekrar iade oluşturulamaz.' });
+    }
+
+    const origTotal = Number(orig.toplam_tutar) || 0;
+    const reqPartial = kismiTutar !== undefined && kismiTutar !== null && kismiTutar !== '' ? Number(kismiTutar) : null;
+    if (reqPartial !== null && (!Number.isFinite(reqPartial) || reqPartial <= 0 || reqPartial > origTotal + 0.01)) {
+      return res.status(400).json({ success: false, message: `Geçerli bir iade tutarı girin (0 - ${origTotal.toFixed(2)} TL).` });
+    }
+
+    const existingIade = await client.execute({
+      sql: "SELECT COALESCE(SUM(toplam_tutar), 0) AS toplam FROM alis_faturalari WHERE company_id = ? AND iade_edilen_fatura_id = ? AND fatura_tipi = 'IADE'",
+      args: [companyId, origId]
+    });
+    const alreadyReturned = Number(existingIade.rows[0]?.toplam || 0);
+    const returnTotal = reqPartial !== null ? r2(reqPartial) : r2(origTotal);
+
+    if (alreadyReturned + returnTotal > origTotal + 0.02) {
+      return res.status(409).json({
+        success: false,
+        message: `Bu faturadan daha önce ${alreadyReturned.toFixed(2)} TL iade edilmiş; kalan en fazla ${Math.max(0, origTotal - alreadyReturned).toFixed(2)} TL iade edilebilir.`
+      });
+    }
+
+    const ratio = origTotal > 0 ? returnTotal / origTotal : 1;
+    const returnMatrah = r2((Number(orig.matrah) || 0) * ratio);
+    const returnKdv = r2((Number(orig.kdv_tutari) || 0) * ratio);
+    const newId = `AIADE-${uuidv4().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    const islemTarihi = iadeTarihi || nowIso.slice(0, 10);
+    const newFaturaNo = String(faturaNo || `IADE-${orig.fatura_no || origId.slice(0, 6)}`).trim();
+    const note = aciklama || `${orig.fatura_no || origId} nolu alış faturası iadesi`;
+
+    const stmts = [
+      {
+        sql: `INSERT INTO alis_faturalari (
+                id, fatura_no, fatura_tarihi, tedarikci_adi, tedarikci_vkn, mal_hizmet_adi,
+                toplam_tutar, kdv_orani, kdv_tutari, matrah, tevkifat_orani, tevkifat_tutari,
+                stopaj_orani, stopaj_tutari, odeme_durumu, cari_id, aciklama, olusturma_tarihi,
+                company_id, muhasebe_kodu, urun_id, depo_id, fatura_tipi, para_birimi, doviz_kuru,
+                doviz_tutari, iade_edilen_fatura_id, odenen_tutar, kalan_tutar
+              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+        args: [
+          newId, newFaturaNo, islemTarihi, orig.tedarikci_adi, orig.tedarikci_vkn, orig.mal_hizmet_adi,
+          returnTotal, orig.kdv_orani, returnKdv, returnMatrah,
+          orig.tevkifat_orani, r2((Number(orig.tevkifat_tutari) || 0) * ratio),
+          orig.stopaj_orani, r2((Number(orig.stopaj_tutari) || 0) * ratio),
+          'odenmedi', orig.cari_id, note, nowIso, companyId,
+          orig.muhasebe_kodu, orig.urun_id, orig.depo_id,
+          'IADE', orig.para_birimi || 'TRY', orig.doviz_kuru || 1,
+          orig.doviz_tutari ? r2(Number(orig.doviz_tutari) * ratio) : null,
+          origId, returnTotal
+        ]
+      }
+    ];
+
+    if (orig.cari_id) {
+      stmts.push({
+        sql: `INSERT INTO cari_hareketler (id, cari_id, tarih, islem_turu, tutar, aciklama, bagli_fatura_id, olusturma_tarihi, company_id)
+              VALUES (?, ?, ?, 'alis_iade', ?, ?, ?, ?, ?)`,
+        args: [`ch_${newId}`, orig.cari_id, islemTarihi, returnTotal, note, newId, nowIso, companyId]
+      });
+    }
+
+    await client.batch(stmts, 'write');
+
+    let stockReversed = false;
+    try {
+      const movRs = await client.execute({
+        sql: 'SELECT urun_id, depo_id, miktar, birim_fiyat FROM stok_hareketler WHERE company_id = ? AND bagli_fatura_id = ? AND iptal = 0',
+        args: [companyId, origId]
+      });
+      if (movRs.rows.length > 0 && ratio > 0) {
+        const iadeKalemler = movRs.rows.map(m => ({
+          urunId: m.urun_id,
+          depoId: m.depo_id,
+          miktar: r2(Number(m.miktar) * ratio),
+          birimFiyat: Number(m.birim_fiyat) || 0
+        }));
+        await stockSyncService.syncInvoiceStockMovements({
+          companyId,
+          faturaId: newId,
+          faturaNo: newFaturaNo,
+          faturaTarihi: islemTarihi,
+          tip: 'ALIS',
+          isIade: true,
+          kalemler: iadeKalemler
+        });
+        stockReversed = true;
+      }
+    } catch (stokErr) {
+      console.warn('[AlisIade] Stok geri alma uyarısı:', stokErr.message);
+    }
+
+    res.json({
+      success: true,
+      id: newId,
+      faturaNo: newFaturaNo,
+      tutar: returnTotal,
+      stockReversed,
+      message: `Alış iade faturası oluşturuldu (${newFaturaNo})${stockReversed ? ' ve stok geri alındı.' : '.'}`
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
 }

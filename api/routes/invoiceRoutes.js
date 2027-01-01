@@ -26,10 +26,12 @@ router.get('/api/satis-faturalari', authMiddleware, permissionMiddleware('satisF
 router.post('/api/satis-faturalari', authMiddleware, permissionMiddleware('satisFaturalari'), ctrl.createSatisFatura);
 router.put('/api/satis-faturalari/:id', authMiddleware, permissionMiddleware('satisFaturalari'), ctrl.updateSatisFatura);
 router.delete('/api/satis-faturalari/:id', authMiddleware, permissionMiddleware('satisFaturalari'), ctrl.deleteSatisFatura);
+router.post('/api/satis-faturalari/:id/iade-olustur', authMiddleware, permissionMiddleware('satisFaturalari'), ctrl.createSatisIade);
 router.get('/api/alis-faturalari', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.getAlisFaturalari);
 router.get('/api/alis-faturalari/:id', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.getAlisFaturaById);
 router.post('/api/alis-faturalari', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.createAlisFatura);
 router.put('/api/alis-faturalari/:id', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.updateAlisFatura);
 router.delete('/api/alis-faturalari/:id', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.deleteAlisFatura);
+router.post('/api/alis-faturalari/:id/iade-olustur', authMiddleware, permissionMiddleware('alisFaturalari'), ctrl.createAlisIade);
 
 export default router;

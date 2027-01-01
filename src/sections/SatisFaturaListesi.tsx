@@ -39,10 +39,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useApp } from '@/context/AppContext';
-import { 
-  Upload, 
-  FileText, 
-  Trash2, 
+import {
+  Upload,
+  FileText,
+  Trash2,
+  RotateCcw,
   CheckCircle2,
   XCircle,
   FilePlus,
@@ -66,15 +67,16 @@ import type { FilterValues } from '@/components/FilterBar';
 import { useUrunler, useDepolar } from '../modules/stok/hooks/useStokQuery';
 import { SatisExcelAktarDrawer } from './SatisExcelAktarDrawer';
 import { ParcaliOdemeModal } from '@/components/ParcaliOdemeModal';
+import { FaturaIadeModal } from '@/components/FaturaIadeModal';
 import { SatisMaliyetDetayModal, type SatisMaliyetHedef } from '@/components/SatisMaliyetDetayModal';
 
 export function SatisFaturaListesi() {
-  const { 
-    satisFaturalari, 
-    deleteSatisFatura, 
-    uploadSatisPdf, 
+  const {
+    satisFaturalari,
+    deleteSatisFatura,
+    uploadSatisPdf,
     uploadSatisDekont,
-    downloadSatisPdf, 
+    downloadSatisPdf,
     downloadSatisDekont,
     updateSatisFaturaOdeme,
     openSatisDrawer,
@@ -86,7 +88,7 @@ export function SatisFaturaListesi() {
     fetchCariHareketler,
     alisFaturalari
   } = useApp();
-  
+
   const { data: urunler } = useUrunler();
   const { data: depolar = [] } = useDepolar();
   const [maliyetFilter, setMaliyetFilter] = useState<'ALL' | 'KARLI' | 'ZARARLI' | 'BELIRSIZ_EKSIK' | 'TAHMINI' | 'MANUEL'>('ALL');
@@ -138,9 +140,10 @@ export function SatisFaturaListesi() {
       setIsSyncingAutoStock(false);
     }
   };
-  
+
   const [faturaToDelete, setFaturaToDelete] = useState<string | null>(null);
   const [selectedPartialFatura, setSelectedPartialFatura] = useState<any>(null);
+  const [iadeFaturaTarget, setIadeFaturaTarget] = useState<{ id: string; faturaNo?: string; tutar: number; unvan?: string } | null>(null);
   const [odemeDialogOpen, setOdemeDialogOpen] = useState(false);
   const [selectedFatura, setSelectedFatura] = useState<string | null>(null);
   const [odemeTarihi, setOdemeTarihi] = useState('');
@@ -155,12 +158,12 @@ export function SatisFaturaListesi() {
     maxAmount: '',
     status: 'all',
   });
-  
+
   // Batch XML States
   const [batchItems, setBatchItems] = useState<any[]>([]);
   const [isBatchOpen, setIsBatchOpen] = useState(false);
   const [isProcessingBatch, setIsProcessingBatch] = useState(false);
-  
+
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const dekontInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
@@ -222,7 +225,7 @@ export function SatisFaturaListesi() {
     if (!files || files.length === 0) return;
 
     const filesArray = Array.from(files);
-    
+
     // Single file flow (keep existing behavior of opening drawer if only one)
     if (filesArray.length === 1) {
       const file = filesArray[0];
@@ -278,7 +281,7 @@ export function SatisFaturaListesi() {
   const handleSaveBatch = async (itemsToSave?: any[]) => {
     setIsProcessingBatch(true);
     const targetItems = itemsToSave || batchItems.filter(item => item.status === 'pending');
-    
+
     let savedCount = 0;
     let skippedCount = 0;
     let errorCount = 0;
@@ -310,9 +313,9 @@ export function SatisFaturaListesi() {
           faturaNo: item.faturaNo, // Important for batch
           stokKalemleri: mapXmlItemsToStokKalemleri(item.items),
         };
-        
+
         await addSatisFatura(initialData as any);
-        
+
         item.status = 'saved';
         savedCount++;
       } catch (err) {
@@ -324,7 +327,7 @@ export function SatisFaturaListesi() {
 
     setBatchItems([...batchItems]);
     setIsProcessingBatch(false);
-    
+
     if (savedCount > 0 || skippedCount > 0) {
       toast.success(`${savedCount} fatura eklendi, ${skippedCount} fatura atlandı.`);
     }
@@ -332,20 +335,20 @@ export function SatisFaturaListesi() {
 
   const filteredFaturalar = satisFaturalari.filter((fatura) => {
     const searchLower = filterValues.search.toLowerCase();
-    const matchesSearch = 
+    const matchesSearch =
       String(fatura.tcVkn || '').toLowerCase().includes(searchLower) ||
       String(fatura.ad || '').toLowerCase().includes(searchLower) ||
       String(fatura.soyad || '').toLowerCase().includes(searchLower) ||
       String(fatura.adres || '').toLowerCase().includes(searchLower);
 
     const matchesStatus = filterValues.status === 'all' || fatura.odemeDurumu === filterValues.status;
-    
+
     const matchesDate = (!filterValues.startDate || fatura.faturaTarihi >= filterValues.startDate) &&
-                        (!filterValues.endDate || fatura.faturaTarihi <= filterValues.endDate);
-    
+      (!filterValues.endDate || fatura.faturaTarihi <= filterValues.endDate);
+
     const amount = fatura.alinanUcret;
     const matchesAmount = (!filterValues.minAmount || amount >= parseFloat(filterValues.minAmount)) &&
-                          (!filterValues.maxAmount || amount <= parseFloat(filterValues.maxAmount));
+      (!filterValues.maxAmount || amount <= parseFloat(filterValues.maxAmount));
 
     const durum = fatura.maliyetDurumu || 'GIRILMEDI';
     const brutKar = Number(fatura.brutKar ?? (Number(fatura.matrah) || 0));
@@ -469,7 +472,7 @@ export function SatisFaturaListesi() {
   // Excel indirme
   const downloadExcel = () => {
     const pdfOlmayanFaturalar = filteredFaturalar.filter(f => !f.pdfDosya);
-    
+
     if (pdfOlmayanFaturalar.length === 0) {
       toast.info('PDF\'i yüklenmemiş fatura bulunmuyor.');
       return;
@@ -541,9 +544,9 @@ export function SatisFaturaListesi() {
                   </Badge>
                 </Button>
               )}
-              <Button 
-                variant="outline" 
-                onClick={downloadExcel} 
+              <Button
+                variant="outline"
+                onClick={downloadExcel}
                 className="gap-2 text-green-700 border-green-200 hover:bg-green-50 hover:text-green-800"
                 disabled={pdfOlmayanSayisi === 0}
               >
@@ -556,8 +559,8 @@ export function SatisFaturaListesi() {
                 )}
               </Button>
 
-              <Button 
-                variant="outline" 
+              <Button
+                variant="outline"
                 onClick={() => setIsExcelAktarOpen(true)}
                 className="gap-2 text-emerald-700 border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
               >
@@ -565,17 +568,17 @@ export function SatisFaturaListesi() {
                 <span className="hidden sm:inline">Excel'den Aktar</span>
               </Button>
 
-              <input 
+              <input
                 type="file"
                 multiple
-                accept=".xml" 
-                ref={xmlInputRef} 
-                onChange={handleXmlFileSelect} 
-                className="hidden" 
+                accept=".xml"
+                ref={xmlInputRef}
+                onChange={handleXmlFileSelect}
+                className="hidden"
               />
-              <Button 
-                variant="outline" 
-                onClick={() => xmlInputRef.current?.click()} 
+              <Button
+                variant="outline"
+                onClick={() => xmlInputRef.current?.click()}
                 className="gap-2 text-indigo-700 border-indigo-200 hover:bg-indigo-50 hover:text-indigo-800"
               >
                 <Upload className="w-4 h-4" />
@@ -591,9 +594,9 @@ export function SatisFaturaListesi() {
         </CardHeader>
       </Card>
 
-      <FilterBar 
-        onFilterChange={setFilterValues} 
-        searchPlaceholder="İsim, VKN veya adres ara..." 
+      <FilterBar
+        onFilterChange={setFilterValues}
+        searchPlaceholder="İsim, VKN veya adres ara..."
       />
 
       {/* Kârlılık & FIFO Maliyet Durumu Hızlı Filtreleri */}
@@ -610,11 +613,10 @@ export function SatisFaturaListesi() {
             key={chip.key}
             type="button"
             onClick={() => setMaliyetFilter(chip.key as any)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
-              maliyetFilter === chip.key
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${maliyetFilter === chip.key
                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                 : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
-            }`}
+              }`}
           >
             {chip.label}
           </button>
@@ -655,8 +657,8 @@ export function SatisFaturaListesi() {
                   </TableRow>
                 ) : (
                   filteredFaturalar.map((fatura) => (
-                    <TableRow 
-                      key={fatura.id} 
+                    <TableRow
+                      key={fatura.id}
                       className="group"
                       data-luca-no={fatura.faturaNo || ''}
                       data-luca-tarih={fatura.faturaTarihi}
@@ -765,9 +767,8 @@ export function SatisFaturaListesi() {
                             title="Kârlılık ve parti kırılımını aç"
                           >
                             <div
-                              className={`font-bold text-xs flex items-center justify-end gap-1 ${
-                                (fatura.brutKar || 0) >= 0 ? 'text-emerald-700' : 'text-red-600'
-                              }`}
+                              className={`font-bold text-xs flex items-center justify-end gap-1 ${(fatura.brutKar || 0) >= 0 ? 'text-emerald-700' : 'text-red-600'
+                                }`}
                             >
                               {(fatura.brutKar || 0) >= 0 ? (
                                 <TrendingUp className="w-3 h-3" />
@@ -867,7 +868,7 @@ export function SatisFaturaListesi() {
                             onChange={(e) => handleFileSelect(fatura.id, e)}
                             className="hidden"
                           />
-                          
+
                           {/* Dekont PDF */}
                           <input
                             type="file"
@@ -876,7 +877,7 @@ export function SatisFaturaListesi() {
                             onChange={(e) => handleDekontSelect(fatura.id, e)}
                             className="hidden"
                           />
-                          
+
                           {/* Fatura PDF Butonu */}
                           {fatura.pdfDosya ? (
                             <Button
@@ -944,6 +945,24 @@ export function SatisFaturaListesi() {
                           >
                             <Layers className="w-4 h-4" />
                           </Button>
+
+                          {/* İade Et */}
+                          {(fatura.faturaTipi || 'SATIS') !== 'IADE' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setIadeFaturaTarget({
+                                id: fatura.id,
+                                faturaNo: fatura.faturaNo,
+                                tutar: Number(fatura.alinanUcret) || 0,
+                                unvan: `${fatura.ad || ''} ${fatura.soyad || ''}`.trim()
+                              })}
+                              className="text-slate-400 hover:text-amber-600 hover:bg-amber-50"
+                              title="İade Faturası Oluştur"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </Button>
+                          )}
 
                           {/* Düzenle Butonu */}
                           <Button
@@ -1206,8 +1225,8 @@ export function SatisFaturaListesi() {
             <Button variant="outline" onClick={() => setIsBatchOpen(false)}>
               Kapat
             </Button>
-            <Button 
-              onClick={() => handleSaveBatch()} 
+            <Button
+              onClick={() => handleSaveBatch()}
               disabled={isProcessingBatch || !batchItems.some(i => i.status === 'pending')}
               className="bg-indigo-600 hover:bg-indigo-700"
             >
@@ -1251,6 +1270,17 @@ export function SatisFaturaListesi() {
         }))}
         onChanged={() => {
           if (fetchSatisFaturalari) fetchSatisFaturalari();
+        }}
+      />
+
+      <FaturaIadeModal
+        open={Boolean(iadeFaturaTarget)}
+        onClose={() => setIadeFaturaTarget(null)}
+        tip="satis"
+        fatura={iadeFaturaTarget}
+        onSuccess={() => {
+          if (fetchSatisFaturalari) fetchSatisFaturalari();
+          if (fetchCariHareketler) fetchCariHareketler();
         }}
       />
     </div>

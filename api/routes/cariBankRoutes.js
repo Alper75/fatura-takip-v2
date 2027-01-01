@@ -139,6 +139,105 @@ router.post('/api/reconciliation/batch-close', authMiddleware, permissionMiddlew
 // --- LUCA AKTARIM DURUMU (KALICI VERİTABANI KAYDI) ---
 // ==========================================
 
+// Cari Yaşlandırma Raporu (0-30 / 31-60 / 61-90 / 90+ gün)
+router.get('/api/cariler/yaslandirma', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
+  try {
+    const companyId = req.user.companyId;
+    const tipFilter = String(req.query.tip || 'all'); // 'all' | 'alacak' | 'borc'
+    const refDateStr = req.query.tarih ? String(req.query.tarih).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const refMs = Date.parse(`${refDateStr}T00:00:00Z`) || Date.now();
+    const r2 = (v) => Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100;
+
+    const [carilerRs, satisRs, alisRs] = await Promise.all([
+      client.execute({ sql: 'SELECT id, unvan, vkn_tckn, tip FROM cariler WHERE company_id = ?', args: [companyId] }),
+      client.execute({
+        sql: `SELECT id, cari_id, tc_vkn, ad, soyad, fatura_no, fatura_tarihi, vade_tarihi, alinan_ucret,
+                     COALESCE(odenen_tutar, 0) AS odenen_tutar, kalan_tutar, odeme_durumu, fatura_tipi
+              FROM satis_faturalari
+              WHERE company_id = ? AND COALESCE(fatura_tipi, 'SATIS') != 'IADE' AND COALESCE(odeme_durumu, 'odenmedi') != 'odendi'`,
+        args: [companyId]
+      }),
+      client.execute({
+        sql: `SELECT id, cari_id, tedarikci_vkn, tedarikci_adi, fatura_no, fatura_tarihi, vade_tarihi, toplam_tutar,
+                     COALESCE(odenen_tutar, 0) AS odenen_tutar, kalan_tutar, odeme_durumu, fatura_tipi
+              FROM alis_faturalari
+              WHERE company_id = ? AND COALESCE(fatura_tipi, 'SATIS') != 'IADE' AND COALESCE(odeme_durumu, 'odenmedi') != 'odendi'`,
+        args: [companyId]
+      })
+    ]);
+
+    const cariMap = new Map(carilerRs.rows.map(c => [c.id, c]));
+    const buckets = new Map();
+
+    const addEntry = (key, label, vkn, tur, dueDateStr, kalan) => {
+      if (kalan <= 0.005) return;
+      if (tipFilter === 'alacak' && tur !== 'alacak') return;
+      if (tipFilter === 'borc' && tur !== 'borc') return;
+      const dueMs = dueDateStr ? Date.parse(`${String(dueDateStr).slice(0, 10)}T00:00:00Z`) : refMs;
+      const diffDays = Number.isFinite(dueMs) ? Math.floor((refMs - dueMs) / 86400000) : 0;
+
+      const cur = buckets.get(key) || {
+        cariId: key,
+        unvan: label || 'Bilinmeyen Cari',
+        vknTckn: vkn || '',
+        tur,
+        guncel: 0,
+        gun0_30: 0,
+        gun31_60: 0,
+        gun61_90: 0,
+        gun90Plus: 0,
+        toplamAcik: 0,
+        faturaAdedi: 0,
+        enEskiGecikme: 0
+      };
+      if (diffDays <= 0) cur.guncel = r2(cur.guncel + kalan);
+      else if (diffDays <= 30) cur.gun0_30 = r2(cur.gun0_30 + kalan);
+      else if (diffDays <= 60) cur.gun31_60 = r2(cur.gun31_60 + kalan);
+      else if (diffDays <= 90) cur.gun61_90 = r2(cur.gun61_90 + kalan);
+      else cur.gun90Plus = r2(cur.gun90Plus + kalan);
+      cur.toplamAcik = r2(cur.toplamAcik + kalan);
+      cur.faturaAdedi += 1;
+      if (diffDays > cur.enEskiGecikme) cur.enEskiGecikme = diffDays;
+      buckets.set(key, cur);
+    };
+
+    for (const r of satisRs.rows) {
+      const total = Number(r.alinan_ucret) || 0;
+      const kalan = r.kalan_tutar !== null && r.kalan_tutar !== undefined && Number(r.kalan_tutar) >= 0
+        ? Number(r.kalan_tutar)
+        : Math.max(0, total - (Number(r.odenen_tutar) || 0));
+      const c = r.cari_id ? cariMap.get(r.cari_id) : null;
+      const unvan = c?.unvan || `${r.ad || ''} ${r.soyad || ''}`.trim() || r.tc_vkn || 'Müşteri';
+      addEntry(`alacak:${r.cari_id || r.tc_vkn || r.id}`, unvan, c?.vkn_tckn || r.tc_vkn, 'alacak', r.vade_tarihi || r.fatura_tarihi, r2(kalan));
+    }
+
+    for (const r of alisRs.rows) {
+      const total = Number(r.toplam_tutar) || 0;
+      const kalan = r.kalan_tutar !== null && r.kalan_tutar !== undefined && Number(r.kalan_tutar) >= 0
+        ? Number(r.kalan_tutar)
+        : Math.max(0, total - (Number(r.odenen_tutar) || 0));
+      const c = r.cari_id ? cariMap.get(r.cari_id) : null;
+      const unvan = c?.unvan || r.tedarikci_adi || r.tedarikci_vkn || 'Tedarikçi';
+      addEntry(`borc:${r.cari_id || r.tedarikci_vkn || r.id}`, unvan, c?.vkn_tckn || r.tedarikci_vkn, 'borc', r.vade_tarihi || r.fatura_tarihi, r2(kalan));
+    }
+
+    const data = Array.from(buckets.values()).sort((a, b) => b.toplamAcik - a.toplamAcik);
+    const ozet = data.reduce((acc, row) => ({
+      guncel: r2(acc.guncel + row.guncel),
+      gun0_30: r2(acc.gun0_30 + row.gun0_30),
+      gun31_60: r2(acc.gun31_60 + row.gun31_60),
+      gun61_90: r2(acc.gun61_90 + row.gun61_90),
+      gun90Plus: r2(acc.gun90Plus + row.gun90Plus),
+      toplamAcik: r2(acc.toplamAcik + row.toplamAcik),
+      cariAdedi: acc.cariAdedi + 1
+    }), { guncel: 0, gun0_30: 0, gun31_60: 0, gun61_90: 0, gun90Plus: 0, toplamAcik: 0, cariAdedi: 0 });
+
+    res.json({ success: true, referenceDate: refDateStr, tip: tipFilter, ozet, data });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
 router.get('/api/cariler', authMiddleware, permissionMiddleware('cariler'), async (req, res) => {
   try {
     const rs = await client.execute({

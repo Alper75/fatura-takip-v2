@@ -42,7 +42,8 @@ import { useApp } from '@/context/AppContext';
 import { 
   Upload, 
   FileText, 
-  Trash2, 
+  Trash2,
+  RotateCcw, 
   CheckCircle2,
   XCircle,
   FilePlus,
@@ -63,6 +64,7 @@ import type { FilterValues } from '@/components/FilterBar';
 import { useUrunler } from '../modules/stok/hooks/useStokQuery';
 import { AlisTopluXMLUpload } from './AlisTopluXMLUpload';
 import { ParcaliOdemeModal } from '@/components/ParcaliOdemeModal';
+import { FaturaIadeModal } from '@/components/FaturaIadeModal';
 import { AlisFaturaRecheckModal } from './alis-fatura/AlisFaturaRecheckModal';
 
 export function AlisFaturaListesi() {
@@ -86,6 +88,7 @@ export function AlisFaturaListesi() {
   
   const [faturaToDelete, setFaturaToDelete] = useState<string | null>(null);
   const [selectedPartialFatura, setSelectedPartialFatura] = useState<any>(null);
+  const [iadeFaturaTarget, setIadeFaturaTarget] = useState<{ id: string; faturaNo?: string; tutar: number; unvan?: string } | null>(null);
   const [odemeDialogOpen, setOdemeDialogOpen] = useState(false);
   const [selectedFatura, setSelectedFatura] = useState<string | null>(null);
   const [odemeTarihi, setOdemeTarihi] = useState('');
@@ -610,6 +613,24 @@ export function AlisFaturaListesi() {
                             <CreditCard className="w-4 h-4" />
                           </Button>
 
+                          {/* İade Et */}
+                          {(fatura.faturaTipi || 'SATIS') !== 'IADE' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setIadeFaturaTarget({
+                                id: fatura.id,
+                                faturaNo: fatura.faturaNo,
+                                tutar: Number(fatura.toplamTutar) || 0,
+                                unvan: fatura.tedarikciAdi
+                              })}
+                              className="text-slate-400 hover:text-amber-600 hover:bg-amber-50"
+                              title="İade Faturası Oluştur"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </Button>
+                          )}
+
                           {/* Demirbaşa Aktar */}
                           <Button
                             variant="ghost"
@@ -799,6 +820,17 @@ export function AlisFaturaListesi() {
         onClose={() => setIsRecheckOpen(false)}
         onUpdated={() => {
           if (fetchAlisFaturalari) fetchAlisFaturalari();
+        }}
+      />
+
+      <FaturaIadeModal
+        open={Boolean(iadeFaturaTarget)}
+        onClose={() => setIadeFaturaTarget(null)}
+        tip="alis"
+        fatura={iadeFaturaTarget}
+        onSuccess={() => {
+          if (fetchAlisFaturalari) fetchAlisFaturalari();
+          if (fetchCariHareketler) fetchCariHareketler();
         }}
       />
     </div>

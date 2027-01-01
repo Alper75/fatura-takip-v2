@@ -22,10 +22,11 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { useApp } from '@/context/AppContext';
-import { Plus, Trash2, Edit, Users, MapPin, Phone, Mail, FileText } from 'lucide-react';
+import { Plus, Trash2, Edit, Users, MapPin, Phone, Mail, FileText, Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { CariExcelAktarDrawer } from './CariExcelAktarDrawer';
+import { CariYaslandirmaModal } from '@/components/CariYaslandirmaModal';
 import { FilterBar } from '@/components/FilterBar';
 import type { FilterValues } from '@/components/FilterBar';
 import type { CariBakiyeOzet } from '@/types';
@@ -43,6 +44,7 @@ export function CariListe() {
   const { cariler, cariHareketler, deleteCari, openCariDrawer, openCariEkstreDrawer, fetchCariler } = useApp();
   const [cariToDelete, setCariToDelete] = useState<string | null>(null);
   const [isExcelDrawerOpen, setIsExcelDrawerOpen] = useState(false);
+  const [isAgingOpen, setIsAgingOpen] = useState(false);
   const [filterValues, setFilterValues] = useState<FilterValues>({
     search: '',
     startDate: '',
@@ -154,6 +156,14 @@ export function CariListe() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setIsAgingOpen(true)}
+              className="border-indigo-600/30 text-indigo-700 hover:bg-indigo-50 gap-1.5"
+            >
+              <Clock className="w-4 h-4" />
+              Yaşlandırma Raporu
+            </Button>
             <Button
               variant="outline"
               onClick={() => setIsExcelDrawerOpen(true)}
@@ -334,6 +344,11 @@ export function CariListe() {
         isOpen={isExcelDrawerOpen}
         onClose={() => setIsExcelDrawerOpen(false)}
         onSuccess={() => fetchCariler()}
+      />
+
+      <CariYaslandirmaModal
+        open={isAgingOpen}
+        onClose={() => setIsAgingOpen(false)}
       />
     </div>
   );
